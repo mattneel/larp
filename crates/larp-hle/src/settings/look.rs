@@ -969,6 +969,21 @@ pub(super) fn show(s: &State) -> bool {
 
 type Rgb = (u8, u8, u8);
 
+/// What a fill lays down: `rgb` over a pixel by `a`; `solid`: the pixel becomes as solid as that much of it.
+#[derive(Clone, Copy)]
+struct Paint {
+    rgb: Rgb,
+    a: f32,
+    solid: bool,
+}
+
+impl Paint {
+    /// `rgb` by `a`, made solid.
+    const fn solid(rgb: Rgb, a: f32) -> Paint {
+        Paint { rgb, a, solid: true }
+    }
+}
+
 const PLUM_TL: Rgb = (0x5A, 0x2E, 0x63);
 const PLUM_BL: Rgb = (0x45, 0x24, 0x56);
 const PLUM_TR: Rgb = (0x92, 0x4D, 0x8A);
@@ -1191,8 +1206,9 @@ impl Canvas {
         lines
     }
 
-    /// `rgb` over pixel `(x, y)` by `a`; `solid`: the pixel becomes as solid as that much of it.
-    fn put(px: &mut [u8], w: i32, h: i32, x: i32, y: i32, (r, g, b): Rgb, a: f32, solid: bool) {
+    /// `paint` over pixel `(x, y)`.
+    fn put(px: &mut [u8], w: i32, h: i32, x: i32, y: i32, paint: Paint) {
+        let Paint { rgb: (r, g, b), a, solid } = paint;
         if x < 0 || y < 0 || x >= w || y >= h || a <= 0.0 {
             return;
         }
@@ -1208,14 +1224,14 @@ impl Canvas {
         }
     }
 
-    fn rect(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, rgb: Rgb, a: f32, solid: bool) {
+    fn rect(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, paint: Paint) {
         let (w, h) = (self.w, self.h);
         let px = self.px();
         for y in (y0.floor() as i32).max(0)..(y1.ceil() as i32).min(h) {
             let cy = (y1.min(y as f32 + 1.0) - y0.max(y as f32)).clamp(0.0, 1.0);
             for x in (x0.floor() as i32).max(0)..(x1.ceil() as i32).min(w) {
                 let cx = (x1.min(x as f32 + 1.0) - x0.max(x as f32)).clamp(0.0, 1.0);
-                Self::put(px, w, h, x, y, rgb, a * cx * cy, solid);
+                Self::put(px, w, h, x, y, Paint { a: paint.a * cx * cy, ..paint });
             }
         }
     }
@@ -1230,27 +1246,27 @@ impl Canvas {
             let c = mix_rgb(left, right, t);
             for y in (y0.floor() as i32).max(0)..(y1.ceil() as i32).min(h) {
                 let cy = (y1.min(y as f32 + 1.0) - y0.max(y as f32)).clamp(0.0, 1.0);
-                Self::put(px, w, h, x, y, c, cx * cy, true);
+                Self::put(px, w, h, x, y, Paint::solid(c, cx * cy));
             }
         }
     }
 
-    fn outline(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, t: f32, rgb: Rgb, a: f32) {
-        self.rect(x0, y0, x1, y0 + t, rgb, a, true);
-        self.rect(x0, y1 - t, x1, y1, rgb, a, true);
-        self.rect(x0, y0 + t, x0 + t, y1 - t, rgb, a, true);
-        self.rect(x1 - t, y0 + t, x1, y1 - t, rgb, a, true);
+    fn outline(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, t: f32, paint: Paint) {
+        self.rect(x0, y0, x1, y0 + t, paint);
+        self.rect(x0, y1 - t, x1, y1, paint);
+        self.rect(x0, y0 + t, x0 + t, y1 - t, paint);
+        self.rect(x1 - t, y0 + t, x1, y1 - t, paint);
     }
 
     /// A shape by its signed distance (negative inside) over its box, smoothed at the edge.
-    fn shape(&mut self, (x0, y0, x1, y1): (f32, f32, f32, f32), rgb: Rgb, a: f32, solid: bool, d: impl Fn(f32, f32) -> f32) {
+    fn shape(&mut self, (x0, y0, x1, y1): (f32, f32, f32, f32), paint: Paint, d: impl Fn(f32, f32) -> f32) {
         let (w, h) = (self.w, self.h);
         let px = self.px();
         for y in (y0.floor() as i32 - 1).max(0)..(y1.ceil() as i32 + 1).min(h) {
             for x in (x0.floor() as i32 - 1).max(0)..(x1.ceil() as i32 + 1).min(w) {
                 let cover = (0.5 - d(x as f32 + 0.5, y as f32 + 0.5)).clamp(0.0, 1.0);
                 if cover > 0.0 {
-                    Self::put(px, w, h, x, y, rgb, a * cover, solid);
+                    Self::put(px, w, h, x, y, Paint { a: paint.a * cover, ..paint });
                 }
             }
         }
@@ -1259,18 +1275,20 @@ impl Canvas {
     fn capsule(&mut self, x: f32, y: f32, w: f32, h: f32, rgb: Rgb) {
         let r = h / 2.0;
         let (ax, bx, cy) = (x + r, x + w - r, y + r);
-        self.shape((x, y, x + w, y + h), rgb, 1.0, true, |px, py| {
+        self.shape((x, y, x + w, y + h), Paint::solid(rgb, 1.0), |px, py| {
             let qx = px.clamp(ax, bx);
             ((px - qx).powi(2) + (py - cy).powi(2)).sqrt() - r
         });
     }
 
     fn disc(&mut self, cx: f32, cy: f32, r: f32, rgb: Rgb) {
-        self.shape((cx - r, cy - r, cx + r, cy + r), rgb, 1.0, true, |px, py| ((px - cx).powi(2) + (py - cy).powi(2)).sqrt() - r);
+        self.shape((cx - r, cy - r, cx + r, cy + r), Paint::solid(rgb, 1.0), |px, py| {
+            ((px - cx).powi(2) + (py - cy).powi(2)).sqrt() - r
+        });
     }
 
     fn ring(&mut self, cx: f32, cy: f32, r: f32, t: f32, rgb: Rgb) {
-        self.shape((cx - r - t, cy - r - t, cx + r + t, cy + r + t), rgb, 1.0, true, |px, py| {
+        self.shape((cx - r - t, cy - r - t, cx + r + t, cy + r + t), Paint::solid(rgb, 1.0), |px, py| {
             (((px - cx).powi(2) + (py - cy).powi(2)).sqrt() - r).abs() - t / 2.0
         });
     }
@@ -1280,7 +1298,7 @@ impl Canvas {
         let len2 = (dx * dx + dy * dy).max(1e-6);
         let r = t / 2.0;
         let b = (ax.min(bx) - r, ay.min(by) - r, ax.max(bx) + r, ay.max(by) + r);
-        self.shape(b, rgb, 1.0, true, |px, py| {
+        self.shape(b, Paint::solid(rgb, 1.0), |px, py| {
             let s = (((px - ax) * dx + (py - ay) * dy) / len2).clamp(0.0, 1.0);
             ((px - ax - s * dx).powi(2) + (py - ay - s * dy).powi(2)).sqrt() - r
         });
@@ -1408,7 +1426,7 @@ fn foot_button(c: &mut Canvas, geo: Geo, right: f32, mid: f32, word: &str, key: 
     let boxed = |c: &mut Canvas, k: &str| {
         let kw = c.width(k, key_font);
         let key_w = kw + geo.s(22.0);
-        c.outline(right - key_w, mid - r, right, mid + r, geo.s(2.0).max(1.0), WHITE, 1.0);
+        c.outline(right - key_w, mid - r, right, mid + r, geo.s(2.0).max(1.0), Paint::solid(WHITE, 1.0));
         c.text(right - key_w + geo.s(11.0), mid, k, key_font, WHITE);
         key_w
     };
@@ -1514,7 +1532,8 @@ fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
         let active = i == v.tab;
         let (hh, s) = (ty1 - ty0, slant);
         // Both sides lean as "/": the bottom further left than the top.
-        c.shape((x0 - s, ty0, x1 + s, ty1), WHITE, if active { 1.0 } else { 0.16 }, !active, |px, py| {
+        let paint = Paint { rgb: WHITE, a: if active { 1.0 } else { 0.16 }, solid: !active };
+        c.shape((x0 - s, ty0, x1 + s, ty1), paint, |px, py| {
             let off = s * ((py - ty0) / hh - 0.5);
             (x0 - off - px).max(px - (x1 - off)).max(ty0 - py).max(py - ty1)
         });
@@ -1554,7 +1573,7 @@ fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
         let kf = (HEAD_FACE, geo.px(19.0), 700);
         let kw = c.width(kname, kf);
         let (bw, bh) = ((kw + geo.s(12.0)).max(geo.s(30.0)), geo.s(22.0));
-        c.rect(kx - bw / 2.0, tmid - bh / 2.0, kx + bw / 2.0, tmid + bh / 2.0, WHITE, 1.0, true);
+        c.rect(kx - bw / 2.0, tmid - bh / 2.0, kx + bw / 2.0, tmid + bh / 2.0, Paint::solid(WHITE, 1.0));
         c.text(kx - kw / 2.0, tmid, kname, kf, INK);
     }
 
@@ -1610,7 +1629,8 @@ fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
                 if picked {
                     c.gradient(geo.x(lx0), geo.y(y0 + 2.0), geo.x(lx1), geo.y(y1 - 2.0), IVORY, LILAC);
                 } else {
-                    c.rect(geo.x(lx0), geo.y(y1) - line_t, geo.x(950.0), geo.y(y1), WHITE, 0.18, false);
+                    let hairline = Paint { rgb: WHITE, a: 0.18, solid: false };
+                    c.rect(geo.x(lx0), geo.y(y1) - line_t, geo.x(950.0), geo.y(y1), hairline);
                 }
                 if *pending {
                     c.disc(geo.x(lx0 + 7.0), mid, geo.s(3.5), PINK);
@@ -1638,7 +1658,7 @@ fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
         let shown = (bottom - top) / total;
         let t0 = top + (bottom - top) * (scroll / total);
         let t1 = (t0 + (bottom - top) * shown).min(bottom);
-        c.rect(bx0, geo.y(t0), bx1, geo.y(t1), WHITE, 0.3, true);
+        c.rect(bx0, geo.y(t0), bx1, geo.y(t1), Paint::solid(WHITE, 0.3));
     }
 
     // The help on the right: the title level with the first heading, a pink line under it,
@@ -1646,7 +1666,7 @@ fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
     let (hx0, hx1): (f32, f32) = (1182.0, 1869.0);
     let mut hy = top;
     c.text(geo.x(hx0), geo.y(hy + 35.0), &v.help_title, heading_font, WHITE);
-    c.rect(geo.x(hx0), geo.y(hy + 63.0), geo.x(hx1), geo.y(hy + 63.0) + line_t, PINK, 0.9, true);
+    c.rect(geo.x(hx0), geo.y(hy + 63.0), geo.x(hx1), geo.y(hy + 63.0) + line_t, Paint::solid(PINK, 0.9));
     hy += 109.0;
     let step = 39.0;
     for l in c.wrap(&v.help_text, help_font, geo.s(hx1 - hx0)) {
@@ -1662,8 +1682,8 @@ fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
                 break;
             }
             if v.choosing == Some(n) {
-                c.rect(geo.x(hx0), geo.y(hy - 19.0), geo.x(hx1), geo.y(hy + 19.0), WHITE, 0.25, true);
-                c.rect(geo.x(hx0), geo.y(hy - 19.0), geo.x(hx0 + 6.0), geo.y(hy + 19.0), PINK, 0.9, true);
+                c.rect(geo.x(hx0), geo.y(hy - 19.0), geo.x(hx1), geo.y(hy + 19.0), Paint::solid(WHITE, 0.25));
+                c.rect(geo.x(hx0), geo.y(hy - 19.0), geo.x(hx0 + 6.0), geo.y(hy + 19.0), Paint::solid(PINK, 0.9));
             }
             c.text(geo.x(hx0 + 26.0), geo.y(hy), o, if *current { help_strong } else { help_font }, if *current { IVORY } else { WHITE });
             hy += 38.0;
@@ -1704,7 +1724,7 @@ fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
 
     // Reset the tab? Over all of it.
     if v.ask_reset {
-        c.rect(0.0, 0.0, w as f32, h as f32, (0x72, 0x3A, 0x60), 1.0, true);
+        c.rect(0.0, 0.0, w as f32, h as f32, Paint::solid((0x72, 0x3A, 0x60), 1.0));
         let big = (HEAD_FACE, geo.px(80.0), 400);
         let mut yy = 448.0;
         for l in c.wrap(&v.words.reset_title, big, geo.s(900.0)) {

@@ -2695,16 +2695,13 @@ impl<T> CopyMemo<T> {
 
     fn get_or_insert_with(
         &mut self,
-        list: usize,
-        seq_before: u64,
-        frame_before: u64,
-        address: u64,
-        len: u64,
+        query: MemoQuery,
         mut read_seq: impl FnMut() -> u64,
         mut read_frame: impl FnMut() -> u64,
         on_hit: impl FnOnce(&T),
         lookup: impl FnOnce(u64, u64) -> Option<std::sync::Arc<T>>,
     ) -> Option<std::sync::Arc<T>> {
+        let MemoQuery { list, seq_before, frame_before, address, len } = query;
         if self.list != list || self.seq != seq_before || self.frame != frame_before {
             self.clear();
             self.list = list;
@@ -2751,6 +2748,16 @@ impl<T> CopyMemo<T> {
         }
         Some(found)
     }
+}
+
+/// A [`CopyMemo`] lookup: the list, stage sequence and frame it is scoped to
+/// (read before the lookup), and the title range looked up.
+struct MemoQuery {
+    list: usize,
+    seq_before: u64,
+    frame_before: u64,
+    address: u64,
+    len: u64,
 }
 
 thread_local! {
@@ -2823,11 +2830,7 @@ pub(crate) fn find_in_list(address: u64, len: u64) -> Option<std::sync::Arc<crat
     let frame_before = crate::frame::current();
     COPY_MEMO.with(|m| {
         m.borrow_mut().get_or_insert_with(
-            list,
-            seq_before,
-            frame_before,
-            address,
-            len,
+            MemoQuery { list, seq_before, frame_before, address, len },
             crate::descriptor::stage::seq,
             crate::frame::current,
             |shadow| shadow.used_again(),
@@ -4613,6 +4616,10 @@ mod tests {
         assert!(parse_copy_memo(Some(" yes ")));
     }
 
+    fn query(list: usize, seq_before: u64, frame_before: u64, address: u64, len: u64) -> MemoQuery {
+        MemoQuery { list, seq_before, frame_before, address, len }
+    }
+
     #[test]
     fn copy_memo_weak_does_not_pin_strong_count_and_falls_back_after_eviction() {
         use std::sync::Arc;
@@ -4627,7 +4634,7 @@ mod tests {
         // First lookup caches Weak<u64>; once the caller drops its Arc, strong_count stays 1.
         {
             let v1 = memo
-                .get_or_insert_with(0x1000, 1, 10, 0xA000, 64, || 1, || 10, |_| hits += 1, |_, _| {
+                .get_or_insert_with(query(0x1000, 1, 10, 0xA000, 64), || 1, || 10, |_| hits += 1, |_, _| {
                     misses += 1;
                     Some(owner.clone())
                 })
@@ -4641,7 +4648,7 @@ mod tests {
         // Hit upgrades Weak<u64>, runs on_hit, and again leaves strong_count == 1 after drop.
         {
             let v2 = memo
-                .get_or_insert_with(0x1000, 1, 10, 0xA000, 64, || 1, || 10, |_| hits += 1, |_, _| {
+                .get_or_insert_with(query(0x1000, 1, 10, 0xA000, 64), || 1, || 10, |_| hits += 1, |_, _| {
                     misses += 1;
                     Some(Arc::new(999))
                 })
@@ -4659,7 +4666,7 @@ mod tests {
         let replacement = Arc::new(99u64);
         {
             let v3 = memo
-                .get_or_insert_with(0x1000, 1, 10, 0xA000, 64, || 1, || 10, |_| hits += 1, |_, _| {
+                .get_or_insert_with(query(0x1000, 1, 10, 0xA000, 64), || 1, || 10, |_| hits += 1, |_, _| {
                     misses += 1;
                     Some(replacement.clone())
                 })
@@ -4673,7 +4680,7 @@ mod tests {
 
         // If replacement is evicted and lookup returns None, the dead slot stays cleared.
         drop(replacement);
-        let gone = memo.get_or_insert_with(0x1000, 1, 10, 0xA000, 64, || 1, || 10, |_| hits += 1, |_, _| {
+        let gone = memo.get_or_insert_with(query(0x1000, 1, 10, 0xA000, 64), || 1, || 10, |_| hits += 1, |_, _| {
             misses += 1;
             None
         });
@@ -4694,35 +4701,35 @@ mod tests {
         let mut misses = 0u32;
         let mut hits = 0u32;
 
-        let v1 = memo.get_or_insert_with(0x1000, 1, 10, 0xA000, 64, || 1, || 10, |_| hits += 1, |_, _| {
+        let v1 = memo.get_or_insert_with(query(0x1000, 1, 10, 0xA000, 64), || 1, || 10, |_| hits += 1, |_, _| {
             misses += 1;
             Some(a.clone())
         });
         assert_eq!(v1.as_deref(), Some(&10));
 
         // None is never cached.
-        let none = memo.get_or_insert_with(0x1000, 1, 10, 0xB000, 64, || 1, || 10, |_| hits += 1, |_, _| {
+        let none = memo.get_or_insert_with(query(0x1000, 1, 10, 0xB000, 64), || 1, || 10, |_| hits += 1, |_, _| {
             misses += 1;
             None
         });
         assert!(none.is_none());
 
         // Stage seq change invalidates cache.
-        let v2 = memo.get_or_insert_with(0x1000, 2, 10, 0xA000, 64, || 2, || 10, |_| hits += 1, |_, _| {
+        let v2 = memo.get_or_insert_with(query(0x1000, 2, 10, 0xA000, 64), || 2, || 10, |_| hits += 1, |_, _| {
             misses += 1;
             Some(b.clone())
         });
         assert_eq!(v2.as_deref(), Some(&20));
 
         // Frame change invalidates cache.
-        let v3 = memo.get_or_insert_with(0x1000, 2, 11, 0xA000, 64, || 2, || 11, |_| hits += 1, |_, _| {
+        let v3 = memo.get_or_insert_with(query(0x1000, 2, 11, 0xA000, 64), || 2, || 11, |_| hits += 1, |_, _| {
             misses += 1;
             Some(c.clone())
         });
         assert_eq!(v3.as_deref(), Some(&30));
 
         // Switching list invalidates cache.
-        let v4 = memo.get_or_insert_with(0x2000, 2, 11, 0xA000, 64, || 2, || 11, |_| hits += 1, |_, _| {
+        let v4 = memo.get_or_insert_with(query(0x2000, 2, 11, 0xA000, 64), || 2, || 11, |_| hits += 1, |_, _| {
             misses += 1;
             Some(d.clone())
         });
@@ -4785,11 +4792,7 @@ mod tests {
             let s0 = seq.load(Ordering::SeqCst);
             let primed = memo
                 .get_or_insert_with(
-                    0x1000,
-                    s0,
-                    10,
-                    0xA000,
-                    64,
+                    query(0x1000, s0, 10, 0xA000, 64),
                     || seq.load(Ordering::SeqCst),
                     || 10,
                     |_| hits += 1,
@@ -4834,11 +4837,7 @@ mod tests {
             assert_eq!(Arc::strong_count(&pinned_old), 1);
             let got = memo
                 .get_or_insert_with(
-                    0x1000,
-                    seq_before,
-                    10,
-                    0xA000,
-                    64,
+                    query(0x1000, seq_before, 10, 0xA000, 64),
                     || seq.load(Ordering::SeqCst),
                     || 10,
                     |_| hits += 1,
@@ -4863,11 +4862,7 @@ mod tests {
         assert_eq!(s_now, 2);
         let fresh = memo
             .get_or_insert_with(
-                0x1000,
-                s_now,
-                10,
-                0xA000,
-                64,
+                query(0x1000, s_now, 10, 0xA000, 64),
                 || seq.load(Ordering::SeqCst),
                 || 10,
                 |_| hits += 1,
@@ -4880,11 +4875,7 @@ mod tests {
         assert!(Arc::ptr_eq(&fresh, &new_arc));
         let cached = memo
             .get_or_insert_with(
-                0x1000,
-                s_now,
-                10,
-                0xA000,
-                64,
+                query(0x1000, s_now, 10, 0xA000, 64),
                 || seq.load(Ordering::SeqCst),
                 || 10,
                 |_| hits += 1,
@@ -4938,11 +4929,7 @@ mod tests {
             let seq_before = seq.load(Ordering::SeqCst);
             let got = memo
                 .get_or_insert_with(
-                    0x1000,
-                    seq_before,
-                    10,
-                    0xA000,
-                    64,
+                    query(0x1000, seq_before, 10, 0xA000, 64),
                     || seq.load(Ordering::SeqCst),
                     || 10,
                     |_| hits += 1,
@@ -4969,11 +4956,7 @@ mod tests {
         assert_eq!(s_now, 2);
         let next = memo
             .get_or_insert_with(
-                0x1000,
-                s_now,
-                10,
-                0xA000,
-                64,
+                query(0x1000, s_now, 10, 0xA000, 64),
                 || seq.load(Ordering::SeqCst),
                 || 10,
                 |_| hits += 1,

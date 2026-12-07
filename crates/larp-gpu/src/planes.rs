@@ -339,16 +339,23 @@ pub(crate) fn aspect_viewport(buf: [u32; 2]) -> Option<D3D12_VIEWPORT> {
     aspect_viewport_for(buf, win)
 }
 
+/// A plane drawn by [`record`]: the texture, the format it is viewed as and
+/// whether it is blended over what is already drawn.
+pub(crate) struct PlaneRecord<'a> {
+    pub(crate) plane: &'a ID3D12Resource,
+    pub(crate) viewed: DXGI_FORMAT,
+    pub(crate) blend: bool,
+}
+
 pub(crate) fn record(
     host: &crate::host::Host,
     list: &ID3D12GraphicsCommandList,
     back: &ID3D12Resource,
     size: [u32; 2],
     format: DXGI_FORMAT,
-    plane: &ID3D12Resource,
-    viewed: DXGI_FORMAT,
-    blend: bool,
+    drawn: PlaneRecord<'_>,
 ) -> bool {
+    let PlaneRecord { plane, viewed, blend } = drawn;
     let Some(pass) = pass(&host.device) else { return false };
     let Some(pipeline) = pass.pipeline(&host.device, format, blend) else { return false };
     let slot = pass.next.fetch_add(1, Ordering::Relaxed) % VIEWS;

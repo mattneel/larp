@@ -2805,10 +2805,10 @@ impl Shadow {
         }
         // Final ranges there (`crate::finals`): taken once per generation,
         // never asked about; the rest as below.
-        if crate::finals::touches(from, to) {
-            if let Some(bytes) = self.update_final(&outside(from, to, busy.clone())) {
-                return bytes;
-            }
+        if crate::finals::touches(from, to)
+            && let Some(bytes) = self.update_final(&outside(from, to, busy.clone()))
+        {
+            return bytes;
         }
         if !busy.is_empty() {
             // Around ranges shaders are writing: the gaps, each as below

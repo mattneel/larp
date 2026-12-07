@@ -539,10 +539,10 @@ fn parse_vk(name: &str) -> Option<u8> {
             return Some(b);
         }
     }
-    if let Some(hex) = s.strip_prefix("0X") {
-        if let Ok(v) = u8::from_str_radix(hex, 16) {
-            return Some(v);
-        }
+    if let Some(hex) = s.strip_prefix("0X")
+        && let Ok(v) = u8::from_str_radix(hex, 16)
+    {
+        return Some(v);
     }
     match s.as_str() {
         "MOUSE1" | "LMB" | "LEFTMOUSE" => Some(0x01),
@@ -758,17 +758,17 @@ fn default_controls_save_path() -> PathBuf {
             return PathBuf::from(trimmed);
         }
     }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(bin) = exe.parent() {
-            if bin
-                .file_name()
-                .is_some_and(|n| n.eq_ignore_ascii_case("bin"))
-                && let Some(root) = bin.parent()
-            {
-                return root.join("controls.ini");
-            }
-            return bin.join("controls.ini");
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(bin) = exe.parent()
+    {
+        if bin
+            .file_name()
+            .is_some_and(|n| n.eq_ignore_ascii_case("bin"))
+            && let Some(root) = bin.parent()
+        {
+            return root.join("controls.ini");
         }
+        return bin.join("controls.ini");
     }
     PathBuf::from("controls.ini")
 }
@@ -1039,10 +1039,10 @@ fn store() -> &'static Mutex<LiveStore> {
             .get("sensitivity")
             .or_else(|| custom.get("mouse_sensitivity"))
             .and_then(|s| s.parse::<f32>().ok())
+            && v.is_finite()
+            && v >= 0.01
         {
-            if v.is_finite() && v >= 0.01 {
-                sens = v;
-            }
+            sens = v;
         }
         if let Some(v) = custom.get("invert_y") {
             invert_y = v == "1" || v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("on");
@@ -2460,16 +2460,22 @@ fn eval_buttons(
     buttons
 }
 
+/// The pad outputs a vehicle override rewrites.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Overrides {
+    buttons: u32,
+    left_trigger: f32,
+    right_trigger: f32,
+    left_y: f32,
+}
+
 fn apply_driving_overrides(
     cfg: &Bindings,
     keys: &[KeyState],
     mb: u32,
     radial_wheel_active: bool,
     cinematic: bool,
-    buttons: &mut u32,
-    left_trigger: &mut f32,
-    right_trigger: &mut f32,
-    left_y: &mut f32,
+    out: &mut Overrides,
 ) {
     let on = |vk: u8| -> f32 {
         if key_held(keys, vk) {
@@ -2483,16 +2489,16 @@ fn apply_driving_overrides(
     // strobing the LB wheel; in Cinematic Camera, RMB / LMB stay LT / RT so
     // `SPEED 1 / 2 / 3 [RMB] [LMB]` prompts work directly alongside W / S.
     if cinematic {
-        *left_trigger = (*left_trigger).max(on(cfg.move_down));
-        *right_trigger = (*right_trigger).max(on(cfg.move_up));
+        out.left_trigger = out.left_trigger.max(on(cfg.move_down));
+        out.right_trigger = out.right_trigger.max(on(cfg.move_up));
     } else {
-        *left_trigger = on(cfg.left_trigger_vk).max(on(cfg.move_down));
-        *right_trigger = on(cfg.right_trigger_vk).max(on(cfg.move_up));
+        out.left_trigger = on(cfg.left_trigger_vk).max(on(cfg.move_down));
+        out.right_trigger = on(cfg.right_trigger_vk).max(on(cfg.move_up));
         if !radial_wheel_active && (mb & MB_LEFT) != 0 {
-            *buttons |= RIGHT_SHOULDER;
+            out.buttons |= RIGHT_SHOULDER;
         }
     }
-    *left_y = on(0x10) - on(0x11);
+    out.left_y = on(0x10) - on(0x11);
 }
 
 /// The game's stick dead zone, cleared radially for the puzzle drag (as the
@@ -2706,17 +2712,9 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
     let mut left_y = on(cfg.move_up) - on(cfg.move_down);
     let mut left_x = on(cfg.move_right) - on(cfg.move_left);
     if driving {
-        apply_driving_overrides(
-            &cfg,
-            keys,
-            mb,
-            wheel_open,
-            cinematic,
-            &mut buttons,
-            &mut left_trigger,
-            &mut right_trigger,
-            &mut left_y,
-        );
+        let mut out = Overrides { buttons, left_trigger, right_trigger, left_y };
+        apply_driving_overrides(&cfg, keys, mb, wheel_open, cinematic, &mut out);
+        Overrides { buttons, left_trigger, right_trigger, left_y } = out;
     } else if flying {
         apply_flight_overrides(
             &cfg,
@@ -3243,37 +3241,37 @@ mod tests {
     #[test]
     fn driving_rmb_does_not_strobe_lb_while_lmb_fires_rb() {
         let cfg = default_bindings();
-        let (mut buttons, mut lt, mut rt, mut ly) = (0u32, 1.0, 0.0, 0.0);
-        apply_driving_overrides(&cfg, &[], MB_RIGHT, false, false, &mut buttons, &mut lt, &mut rt, &mut ly);
-        assert_eq!(buttons & LEFT_SHOULDER, 0, "RMB must not press LB while driving");
-        assert_eq!(lt, 0.0, "RMB must not apply brake trigger in keyboard driving");
+        let mut out = Overrides { buttons: 0, left_trigger: 1.0, right_trigger: 0.0, left_y: 0.0 };
+        apply_driving_overrides(&cfg, &[], MB_RIGHT, false, false, &mut out);
+        assert_eq!(out.buttons & LEFT_SHOULDER, 0, "RMB must not press LB while driving");
+        assert_eq!(out.left_trigger, 0.0, "RMB must not apply brake trigger in keyboard driving");
 
-        apply_driving_overrides(&cfg, &[], MB_LEFT, false, false, &mut buttons, &mut lt, &mut rt, &mut ly);
-        assert_ne!(buttons & RIGHT_SHOULDER, 0, "LMB should press RB while driving");
+        apply_driving_overrides(&cfg, &[], MB_LEFT, false, false, &mut out);
+        assert_ne!(out.buttons & RIGHT_SHOULDER, 0, "LMB should press RB while driving");
 
-        let mut wheel_buttons = 0u32;
-        apply_driving_overrides(&cfg, &[], MB_LEFT, true, false, &mut wheel_buttons, &mut lt, &mut rt, &mut ly);
+        let mut wheel = Overrides { buttons: 0, ..out };
+        apply_driving_overrides(&cfg, &[], MB_LEFT, true, false, &mut wheel);
         assert_eq!(
-            wheel_buttons & RIGHT_SHOULDER,
+            wheel.buttons & RIGHT_SHOULDER,
             0,
             "LMB must not press RB while the radial wheel is open"
         );
 
         // In Cinematic Camera, RMB / LMB stay LT / RT for Auto Drive speed controls.
-        let (mut cin_buttons, mut cin_lt, mut cin_rt, mut cin_ly) = (0u32, 1.0, 1.0, 0.0);
-        apply_driving_overrides(&cfg, &[], MB_LEFT | MB_RIGHT, false, true, &mut cin_buttons, &mut cin_lt, &mut cin_rt, &mut cin_ly);
-        assert_eq!((cin_buttons, cin_lt, cin_rt), (0, 1.0, 1.0));
+        let mut cin = Overrides { buttons: 0, left_trigger: 1.0, right_trigger: 1.0, left_y: 0.0 };
+        apply_driving_overrides(&cfg, &[], MB_LEFT | MB_RIGHT, false, true, &mut cin);
+        assert_eq!((cin.buttons, cin.left_trigger, cin.right_trigger), (0, 1.0, 1.0));
     }
 
     #[test]
     fn driving_preserves_gas_brake_and_motorcycle_lean() {
         let cfg = default_bindings();
         let keys = [ks(b'W'), ks(0xA0)];
-        let mut buttons = eval_buttons(&cfg, &keys, 0, true, false, false);
-        let (mut lt, mut rt, mut ly) = (0.0, 0.0, 0.0);
-        apply_driving_overrides(&cfg, &keys, 0, false, false, &mut buttons, &mut lt, &mut rt, &mut ly);
-        assert_eq!((lt, rt, ly), (0.0, 1.0, 1.0));
-        assert_eq!(buttons & A, 0, "Shift lean should suppress on-foot A binding");
+        let buttons = eval_buttons(&cfg, &keys, 0, true, false, false);
+        let mut out = Overrides { buttons, ..Overrides::default() };
+        apply_driving_overrides(&cfg, &keys, 0, false, false, &mut out);
+        assert_eq!((out.left_trigger, out.right_trigger, out.left_y), (0.0, 1.0, 1.0));
+        assert_eq!(out.buttons & A, 0, "Shift lean should suppress on-foot A binding");
     }
 
     #[test]

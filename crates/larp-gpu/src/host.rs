@@ -9925,10 +9925,8 @@ impl Host {
         // Copies of the textures the title reads by raw address
         // (`crate::copyback`), behind the lists that wrote them; every
         // host texture's layouts are as the lists leave them.
-        if !own {
-            if let Some(behind) = crate::copyback::behind(self, runs, this_submission, &mut noted.moves) {
-                lists.push(Some(behind));
-            }
+        if !own && let Some(behind) = crate::copyback::behind(self, runs, this_submission, &mut noted.moves) {
+            lists.push(Some(behind));
         }
         crate::submitzones::to(crate::submitzones::Place::Flush);
         batch.flush();
@@ -14130,7 +14128,18 @@ impl Host {
         // its own and generates at our present; larp's own stays out.
         let streamline = crate::slfg::live();
         if !streamline
-            && crate::dlssfg::present(self, &p.swap_chain, shown, &laid, [own.0, own.1], [width, height], format, read_now)
+            && crate::dlssfg::present(
+                self,
+                &p.swap_chain,
+                crate::dlssfg::PresentRequest {
+                    shown,
+                    over: &laid,
+                    size: [own.0, own.1],
+                    window: [width, height],
+                    format,
+                    plain: read_now,
+                },
+            )
         {
             p.meter.frame(p.hwnd);
             return Some(false);
@@ -14189,10 +14198,12 @@ impl Host {
             if drawn {
                 to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
                 if !whole {
-                    crate::planes::record(self, list, &back, [width, height], format, texture, format, false);
+                    let layer = crate::planes::PlaneRecord { plane: texture, viewed: format, blend: false };
+                    crate::planes::record(self, list, &back, [width, height], format, layer);
                 }
                 for plane in &over {
-                    crate::planes::record(self, list, &back, [width, height], format, &plane.0.texture, plane.1, true);
+                    let layer = crate::planes::PlaneRecord { plane: &plane.0.texture, viewed: plane.1, blend: true };
+                    crate::planes::record(self, list, &back, [width, height], format, layer);
                 }
             }
             let capture = crate::capture::wanted(frame)

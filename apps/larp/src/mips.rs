@@ -959,10 +959,10 @@ extern "system" fn release_levels(texinfo: u64, entry: u64) -> u64 {
         }
         let size = t.round_size(u32::from(class.pages(class.first(entry.cur()))) << 12);
         // 0x140121EE7: `xmem_mip_free_gpu_only`; 0x140121F02 the count.
-        if let Some(bytes) = release_whole(entry.memory(), size).or((!small(size)).then_some(size)) {
-            if bytes != 0 {
-                t.pool_release(u64::from(bytes));
-            }
+        if let Some(bytes) = release_whole(entry.memory(), size).or((!small(size)).then_some(size))
+            && bytes != 0
+        {
+            t.pool_release(u64::from(bytes));
         }
     } else if n >= w {
         // 0x140121CD4: the old in-place memory (in place -> whole).
@@ -1128,11 +1128,11 @@ extern "system" fn slot_free_memory(texinfo: u64, at_texture: u64) -> u64 {
             let owner = slot.texture();
             let given = release_whole(memory(owner), size).or((!small(size)).then_some(size));
             set_memory(owner, 0);
-            if let Some(bytes) = given {
-                if bytes != 0 {
-                    // 0x14516B69D
-                    t.pool_release(u64::from(bytes));
-                }
+            if let Some(bytes) = given
+                && bytes != 0
+            {
+                // 0x14516B69D
+                t.pool_release(u64::from(bytes));
             }
         }
     }

@@ -115,10 +115,12 @@ fn translation(
         Some(cache) => cached(
             cache,
             id,
-            build(),
-            larp_shader::emit::host_uses_wave32(),
-            larp_shader::emit::differs_by_diagnostics(container),
-            &larp_shader::emit::rules_for(container),
+            CacheKeyParts {
+                build: build(),
+                wave32: larp_shader::emit::host_uses_wave32(),
+                diagnostics: larp_shader::emit::differs_by_diagnostics(container),
+                rules: &larp_shader::emit::rules_for(container),
+            },
             container,
             translate,
         ),
@@ -156,22 +158,35 @@ impl<F: Fn(&[u8]) -> Result<HostShader, String> + Send + Sync> Converter for Tra
 /// diagnostics mark and the rules.
 const KEYED: usize = 32 + 1 + 1 + 32;
 
-/// `diagnostics`: whether this build's translation of the container is one a
-/// build without the diagnostics feature does not make
-/// (`larp_shader::emit::differs_by_diagnostics`). Only those entries are
-/// kept apart: every other translation is the same in both builds, which
-/// share them. `rules`: the digest of the rules by hash that apply to the
-/// container's program (`larp_shader::emit::rules_for`).
+/// The parts of a cache entry's key that come before the container
+/// ([`KEYED`] bytes).
+struct CacheKeyParts<'a> {
+    build: &'a [u8; 32],
+    wave32: bool,
+    /// Whether this build's translation of the container is one a build
+    /// without the diagnostics feature does not make
+    /// (`larp_shader::emit::differs_by_diagnostics`). Only those entries are
+    /// kept apart: every other translation is the same in both builds, which
+    /// share them.
+    diagnostics: bool,
+    /// The digest of the rules by hash that apply to the container's program
+    /// (`larp_shader::emit::rules_for`).
+    rules: &'a [u8; 32],
+}
+
 fn cached(
     cache: &Cache,
     id: &'static str,
-    build: &[u8; 32],
-    wave32: bool,
-    diagnostics: bool,
-    rules: &[u8; 32],
+    key: CacheKeyParts<'_>,
     container: &[u8],
     translate: impl Fn(&[u8]) -> Result<HostShader, String> + Send + Sync,
 ) -> Result<HostShader, String> {
+    let CacheKeyParts {
+        build,
+        wave32,
+        diagnostics,
+        rules,
+    } = key;
     let input = [&build[..], &[u8::from(wave32)], &[u8::from(diagnostics)], &rules[..], container].concat();
     debug_assert_eq!(input.len(), KEYED + container.len());
     let converter = Translate {
@@ -459,10 +474,12 @@ fn page_boundary_shader_cache_replays_dispatch() {
         cached(
             cache,
             "shader.dxil",
-            build,
-            emit::host_uses_wave32(),
-            emit::differs_by_diagnostics(container),
-            &emit::rules_for(container),
+            CacheKeyParts {
+                build,
+                wave32: emit::host_uses_wave32(),
+                diagnostics: emit::differs_by_diagnostics(container),
+                rules: &emit::rules_for(container),
+            },
             container,
             translate,
         )

@@ -1035,7 +1035,7 @@ mod copy {
                 d.number = number;
                 d.inset = 0;
                 d.blend = true;
-                return blended(host, list, back, format, width, height, d, place);
+                return blended(host, list, OverlayBlit { back, format, width, height }, d, place);
             }
             d.blend = false;
             let pitch = (picture.width as u64 * texel.bytes() as u64)
@@ -1059,7 +1059,7 @@ mod copy {
             d.inset = inset;
         }
         if d.blend {
-            return blended(host, list, back, format, width, height, d, place);
+            return blended(host, list, OverlayBlit { back, format, width, height }, d, place);
         }
         let (buffer, footprint) = d.buffer.as_ref()?;
         let f = footprint.Footprint;
@@ -1091,17 +1091,24 @@ mod copy {
         Some(buffer.clone())
     }
 
+    /// The output a painted picture is blended over ([`blended`]): the back
+    /// buffer, its format and size.
+    struct OverlayBlit<'a> {
+        back: &'a ID3D12Resource,
+        format: DXGI_FORMAT,
+        width: u32,
+        height: u32,
+    }
+
     /// The painted picture in `d`, blended over the middle of the output.
     fn blended(
         host: &crate::host::Host,
         list: &ID3D12GraphicsCommandList,
-        back: &ID3D12Resource,
-        format: DXGI_FORMAT,
-        width: u32,
-        height: u32,
+        output: OverlayBlit<'_>,
         d: &Drawn,
         place: Place,
     ) -> Option<ID3D12Resource> {
+        let OverlayBlit { back, format, width, height } = output;
         let (buffer, footprint) = d.buffer.as_ref()?;
         let f = footprint.Footprint;
         if f.Width > width || f.Height > height {

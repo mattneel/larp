@@ -4,19 +4,31 @@ use anyhow::{Context, Result};
 
 use crate::{Console, Unimplemented};
 
-pub fn run(
-    exe: &Path,
-    unimplemented: Unimplemented,
-    strict: bool,
-    execute: bool,
-    console: Option<Console>,
-    stream_budget: Option<u64>,
-    card_budget: Option<u64>,
-    title_args: &[String],
-) -> Result<()> {
+/// How `larp run` treats the title: everything the command line gives
+/// besides the executable's path.
+pub struct RunOptions<'a> {
+    pub unimplemented: Unimplemented,
+    pub strict: bool,
+    pub execute: bool,
+    pub console: Option<Console>,
+    pub stream_budget: Option<u64>,
+    pub card_budget: Option<u64>,
+    pub title_args: &'a [String],
+}
+
+pub fn run(exe: &Path, options: RunOptions<'_>) -> Result<()> {
     use std::sync::Arc;
     use larp_hle::{HleResolver, HostPolicy};
     use larp_loader::{BindReport, UnimplementedPolicy, WithTitleDlls};
+    let RunOptions {
+        unimplemented,
+        strict,
+        execute,
+        console,
+        stream_budget,
+        card_budget,
+        title_args,
+    } = options;
 
     // A title that relaunched itself: the old process must be gone first.
     larp_hle::modules::lifecycle::wait_for_previous();

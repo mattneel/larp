@@ -247,13 +247,15 @@ fn main() -> Result<()> {
             }
             run::run(
                 &exe,
-                unimplemented,
-                strict,
-                execute,
-                console,
-                stream_budget,
-                card_budget,
-                &title_args,
+                run::RunOptions {
+                    unimplemented,
+                    strict,
+                    execute,
+                    console,
+                    stream_budget,
+                    card_budget,
+                    title_args: &title_args,
+                },
             )
         }
         Command::Config => show_config(),

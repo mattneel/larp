@@ -59,12 +59,6 @@ min_max = "allow"
 # Enforced: every unsafe block states its own invariant. The allow was only
 # needed while the comment pass was incomplete.
 undocumented_unsafe_blocks = "warn"
-# Edition 2024 makes clippy suggest let chains for every nested `if`; keep the
-# migration behavior-neutral, as the nvdriver workspace does.
-collapsible_if = "allow"
-# Title/FFI translation functions mirror the console's call signatures
-# one-for-one; grouping arguments would hide that mapping.
-too_many_arguments = "allow"
 
 [profile.dev.package."*"]
 # Dependencies (hashing, parsing) are hot paths when chewing through

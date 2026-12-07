@@ -843,7 +843,14 @@ impl HostPipeline {
             // Before the host compiles it: a crash in the driver's compiler
             // leaves this line without the "made" line after it.
             tracing::trace!(?shaders, "host pipeline: creating");
-            let pso = match mesh_pipeline(&host.device, &root, code(0), code(1), g, sample_mask, depth_bounds, &name) {
+            let params = MeshPipelineParams {
+                ms: code(0),
+                ps: code(1),
+                g,
+                sample_mask,
+                depth_bounds,
+            };
+            let pso = match mesh_pipeline(&host.device, &root, params, &name) {
                 Ok(pso) => pso,
                 // Its blob is on disk: not made now (`super::blobs::unless_on_disk`).
                 Err(_) if super::blobs::passed_over() => return None,
@@ -1163,6 +1170,16 @@ fn graphics_depth_bounds_pipeline(
     }
 }
 
+/// The title's graphics state a mesh pipeline is made from
+/// (`mesh_pipeline`).
+struct MeshPipelineParams<'a> {
+    ms: D3D12_SHADER_BYTECODE,
+    ps: D3D12_SHADER_BYTECODE,
+    g: &'a GraphicsState,
+    sample_mask: u32,
+    depth_bounds: bool,
+}
+
 /// A mesh pipeline from the title's graphics state: the pipeline-state
 /// stream form (no input layout).
 ///
@@ -1173,13 +1190,16 @@ fn graphics_depth_bounds_pipeline(
 fn mesh_pipeline(
     device: &ID3D12Device,
     root: &ID3D12RootSignature,
-    ms: D3D12_SHADER_BYTECODE,
-    ps: D3D12_SHADER_BYTECODE,
-    g: &GraphicsState,
-    sample_mask: u32,
-    depth_bounds: bool,
+    params: MeshPipelineParams<'_>,
     name: &str,
 ) -> windows::core::Result<ID3D12PipelineState> {
+    let MeshPipelineParams {
+        ms,
+        ps,
+        g,
+        sample_mask,
+        depth_bounds,
+    } = params;
     use windows::core::Interface;
     #[repr(C)]
     struct Stream<D> {

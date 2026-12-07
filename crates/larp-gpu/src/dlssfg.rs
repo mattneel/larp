@@ -1365,10 +1365,16 @@ impl Presenting {
                 if !whole || !pictures.over.is_empty() {
                     to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
                     if !whole {
-                        crate::planes::record(host, list, &back, size, format, source, DXGI_FORMAT(pictures.made_for.2), false);
+                        let drawn = crate::planes::PlaneRecord {
+                            plane: source,
+                            viewed: DXGI_FORMAT(pictures.made_for.2),
+                            blend: false,
+                        };
+                        crate::planes::record(host, list, &back, size, format, drawn);
                     }
                     for (plane, viewed) in &pictures.over {
-                        crate::planes::record(host, list, &back, size, format, plane, *viewed, true);
+                        let drawn = crate::planes::PlaneRecord { plane, viewed: *viewed, blend: true };
+                        crate::planes::record(host, list, &back, size, format, drawn);
                     }
                 }
                 if crate::overlay::shown() {
@@ -1937,22 +1943,36 @@ fn switch(
     wanted
 }
 
+/// A frame the title presents ([`present`]).
+pub(crate) struct PresentRequest<'a> {
+    /// A title texture's host copy of `size`.
+    pub(crate) shown: &'a crate::resource::HostTexture,
+    /// The planes over `shown`.
+    pub(crate) over: &'a [Over<'a>],
+    pub(crate) size: [u32; 2],
+    /// The window's size.
+    pub(crate) window: [u32; 2],
+    /// The swap chain's, which fits `shown`.
+    pub(crate) format: DXGI_FORMAT,
+    /// The frame is read back at once: the caller presents it.
+    pub(crate) plain: bool,
+}
+
 /// The title presents `shown` (a title texture's host copy of `size`)
 /// with the planes `over` it, in a window of `window`; `format` is the
 /// swap chain's, which fits `shown`. True: its picture is shown by us,
 /// after the frames generated before it. False: the caller presents it as
 /// it always did (`plain`: it has to, the frame is read back at once), and
 /// nothing of ours waits to be shown.
-pub(crate) fn present(
-    host: &Host,
-    swap_chain: &IDXGISwapChain3,
-    shown: &crate::resource::HostTexture,
-    over: &[Over],
-    size: [u32; 2],
-    window: [u32; 2],
-    format: DXGI_FORMAT,
-    plain: bool,
-) -> bool {
+pub(crate) fn present(host: &Host, swap_chain: &IDXGISwapChain3, request: PresentRequest<'_>) -> bool {
+    let PresentRequest {
+        shown,
+        over,
+        size,
+        window,
+        format,
+        plain,
+    } = request;
     // The frame's colour without the interface: this present's texture joins the
     // ring of textures the title presents, and the first copy submitted for it
     // since its last present, if any, is it (`crate::hudless`). Consumed
