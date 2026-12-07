@@ -16,7 +16,6 @@
 //! * A bind to all interfaces is narrowed to loopback, so nothing on the
 //!   network can connect in.
 #![allow(non_snake_case)]
-#![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 use std::ffi::{CStr, c_char, c_void};
 use std::net::{IpAddr, SocketAddr};
@@ -219,14 +218,14 @@ fn name_info_flags(sa: *const u8, len: i32, host_wanted: bool, flags: i32) -> Op
 
 // Connects.
 
-pub extern "system" fn connect(s: Socket, name: *const u8, len: i32) -> i32 {
+pub(crate) extern "system" fn connect(s: Socket, name: *const u8, len: i32) -> i32 {
     if !reachable("connect blocked", name, len) {
         return SOCKET_ERROR;
     }
     host!("ws2_32.dll", "connect": extern "system" fn(Socket, *const u8, i32) -> i32)(s, name, len)
 }
 
-pub extern "system" fn WSAConnect(
+pub(crate) extern "system" fn WSAConnect(
     s: Socket,
     name: *const u8,
     len: i32,
@@ -250,7 +249,7 @@ pub extern "system" fn WSAConnect(
 }
 
 #[allow(clippy::too_many_arguments)] // ws2_32 export: the signature is fixed by the Win32 ABI
-pub extern "system" fn WSAConnectByNameA(
+pub(crate) extern "system" fn WSAConnectByNameA(
     s: Socket,
     node: *const c_char,
     service: *const c_char,
@@ -270,7 +269,7 @@ pub extern "system" fn WSAConnectByNameA(
 }
 
 #[allow(clippy::too_many_arguments)] // ws2_32 export: the signature is fixed by the Win32 ABI
-pub extern "system" fn WSAConnectByNameW(
+pub(crate) extern "system" fn WSAConnectByNameW(
     s: Socket,
     node: *const u16,
     service: *const u16,
@@ -299,7 +298,7 @@ struct SocketAddress {
 
 /// Every candidate must be loopback.
 #[allow(clippy::too_many_arguments)] // ws2_32 export: the signature is fixed by the Win32 ABI
-pub extern "system" fn WSAConnectByList(
+pub(crate) extern "system" fn WSAConnectByList(
     s: Socket,
     list: *const u8,
     local_len: *mut u32,
@@ -328,7 +327,7 @@ pub extern "system" fn WSAConnectByList(
 }
 
 #[allow(clippy::too_many_arguments)] // ws2_32 export: the signature is fixed by the Win32 ABI
-pub extern "system" fn WSAJoinLeaf(
+pub(crate) extern "system" fn WSAJoinLeaf(
     s: Socket,
     name: *const u8,
     len: i32,
@@ -405,7 +404,7 @@ extern "system" fn connect_ex(
 /// multi-pointer query (Registered I/O, whose `RIOSendEx` takes any
 /// address) is refused as by an old system. Other controls pass through.
 #[allow(clippy::too_many_arguments)] // ws2_32 export: the signature is fixed by the Win32 ABI
-pub extern "system" fn WSAIoctl(
+pub(crate) extern "system" fn WSAIoctl(
     s: Socket,
     code: u32,
     input: *const c_void,
@@ -441,7 +440,7 @@ pub extern "system" fn WSAIoctl(
 
 /// Without an address it sends to the connected peer, which `connect` vetted;
 /// so does a stream socket whatever `to` says (Winsock ignores it there).
-pub extern "system" fn sendto(
+pub(crate) extern "system" fn sendto(
     s: Socket,
     buf: *const u8,
     len: i32,
@@ -458,7 +457,7 @@ pub extern "system" fn sendto(
 }
 
 #[allow(clippy::too_many_arguments)] // ws2_32 export: the signature is fixed by the Win32 ABI
-pub extern "system" fn WSASendTo(
+pub(crate) extern "system" fn WSASendTo(
     s: Socket,
     buffers: *const c_void,
     count: u32,
@@ -494,7 +493,7 @@ struct MessageName {
     len: i32,
 }
 
-pub extern "system" fn WSASendMsg(
+pub(crate) extern "system" fn WSASendMsg(
     s: Socket,
     message: *const c_void,
     flags: u32,
@@ -518,7 +517,7 @@ pub extern "system" fn WSASendMsg(
 /// any other address is not ours (`WSAEADDRNOTAVAIL`).
 // shortcut: `[::]` becomes `[::1]`, so a dual-stack listener no longer hears
 // 127.0.0.1; bind both families if a title relies on that.
-pub extern "system" fn bind(s: Socket, name: *const u8, len: i32) -> i32 {
+pub(crate) extern "system" fn bind(s: Socket, name: *const u8, len: i32) -> i32 {
     let host_bind = host!("ws2_32.dll", "bind": extern "system" fn(Socket, *const u8, i32) -> i32);
     match socket_addr(name, len) {
         Some(a) if loopback(a.ip()) => host_bind(s, name, len),
@@ -542,7 +541,7 @@ pub extern "system" fn bind(s: Socket, name: *const u8, len: i32) -> i32 {
 
 // Forward lookups.
 
-pub extern "system" fn getaddrinfo(
+pub(crate) extern "system" fn getaddrinfo(
     node: *const c_char,
     service: *const c_char,
     hints: *const c_void,
@@ -556,7 +555,7 @@ pub extern "system" fn getaddrinfo(
     )
 }
 
-pub extern "system" fn GetAddrInfoW(
+pub(crate) extern "system" fn GetAddrInfoW(
     node: *const u16,
     service: *const u16,
     hints: *const c_void,
@@ -571,7 +570,7 @@ pub extern "system" fn GetAddrInfoW(
 }
 
 #[allow(clippy::too_many_arguments)] // ws2_32 export: the signature is fixed by the Win32 ABI
-pub extern "system" fn GetAddrInfoExA(
+pub(crate) extern "system" fn GetAddrInfoExA(
     name: *const c_char,
     service: *const c_char,
     namespace: u32,
@@ -592,7 +591,7 @@ pub extern "system" fn GetAddrInfoExA(
 }
 
 #[allow(clippy::too_many_arguments)] // ws2_32 export: the signature is fixed by the Win32 ABI
-pub extern "system" fn GetAddrInfoExW(
+pub(crate) extern "system" fn GetAddrInfoExW(
     name: *const u16,
     service: *const u16,
     namespace: u32,
@@ -612,14 +611,14 @@ pub extern "system" fn GetAddrInfoExW(
     )
 }
 
-pub extern "system" fn gethostbyname(name: *const c_char) -> *mut c_void {
+pub(crate) extern "system" fn gethostbyname(name: *const c_char) -> *mut c_void {
     if !resolvable(narrow(name)) {
         return std::ptr::null_mut();
     }
     host!("ws2_32.dll", "gethostbyname": extern "system" fn(*const c_char) -> *mut c_void)(name)
 }
 
-pub extern "system" fn WSAAsyncGetHostByName(
+pub(crate) extern "system" fn WSAAsyncGetHostByName(
     window: Handle,
     message: u32,
     name: *const c_char,
@@ -638,7 +637,7 @@ pub extern "system" fn WSAAsyncGetHostByName(
 /// as a console without a network answers them.
 // shortcut: local name spaces are refused too; pass those through if a title
 // needs one.
-pub extern "system" fn WSALookupServiceBeginA(
+pub(crate) extern "system" fn WSALookupServiceBeginA(
     _restrictions: *const c_void,
     _flags: u32,
     _lookup: *mut Handle,
@@ -649,7 +648,7 @@ pub extern "system" fn WSALookupServiceBeginA(
 }
 
 /// See [`WSALookupServiceBeginA`].
-pub extern "system" fn WSALookupServiceBeginW(
+pub(crate) extern "system" fn WSALookupServiceBeginW(
     restrictions: *const c_void,
     flags: u32,
     lookup: *mut Handle,
@@ -659,7 +658,7 @@ pub extern "system" fn WSALookupServiceBeginW(
 
 // Reverse lookups.
 
-pub extern "system" fn gethostbyaddr(addr: *const c_char, len: i32, kind: i32) -> *mut c_void {
+pub(crate) extern "system" fn gethostbyaddr(addr: *const c_char, len: i32, kind: i32) -> *mut c_void {
     if !reverse_resolvable(raw_ip(addr, len, kind)) {
         wsa_error(WSAHOST_NOT_FOUND);
         return std::ptr::null_mut();
@@ -669,7 +668,7 @@ pub extern "system" fn gethostbyaddr(addr: *const c_char, len: i32, kind: i32) -
     )
 }
 
-pub extern "system" fn WSAAsyncGetHostByAddr(
+pub(crate) extern "system" fn WSAAsyncGetHostByAddr(
     window: Handle,
     message: u32,
     addr: *const c_char,
@@ -687,7 +686,7 @@ pub extern "system" fn WSAAsyncGetHostByAddr(
     )
 }
 
-pub extern "system" fn getnameinfo(
+pub(crate) extern "system" fn getnameinfo(
     sa: *const u8,
     sa_len: i32,
     host: *mut c_char,
@@ -704,7 +703,7 @@ pub extern "system" fn getnameinfo(
     )
 }
 
-pub extern "system" fn GetNameInfoW(
+pub(crate) extern "system" fn GetNameInfoW(
     sa: *const u8,
     sa_len: i32,
     host: *mut u16,
@@ -725,7 +724,7 @@ pub extern "system" fn GetNameInfoW(
 
 /// The one door to a server: requests, uploads and WebSockets all hang off
 /// the handle this returns.
-pub extern "system" fn WinHttpConnect(
+pub(crate) extern "system" fn WinHttpConnect(
     session: Handle,
     server: *const u16,
     port: u16,
@@ -746,7 +745,7 @@ pub extern "system" fn WinHttpConnect(
 
 /// Sessions never use a proxy: only loopback is reachable, and a proxy
 /// (named, or found by auto-detection) would carry it off the machine.
-pub extern "system" fn WinHttpOpen(
+pub(crate) extern "system" fn WinHttpOpen(
     agent: *const u16,
     access: u32,
     _proxy: *const u16,
@@ -766,7 +765,7 @@ pub extern "system" fn WinHttpOpen(
 }
 
 /// See [`WinHttpOpen`]: a proxy set later is accepted and not used.
-pub extern "system" fn WinHttpSetOption(
+pub(crate) extern "system" fn WinHttpSetOption(
     handle: Handle,
     option: u32,
     buffer: *const c_void,
@@ -787,13 +786,13 @@ fn no_auto_proxy() -> u32 {
     ERROR_WINHTTP_AUTODETECTION_FAILED
 }
 
-pub extern "system" fn WinHttpDetectAutoProxyConfigUrl(_flags: u32, _url: *mut *mut u16) -> i32 {
+pub(crate) extern "system" fn WinHttpDetectAutoProxyConfigUrl(_flags: u32, _url: *mut *mut u16) -> i32 {
     // SAFETY: no pointers.
     unsafe { SetLastError(no_auto_proxy()) };
     0
 }
 
-pub extern "system" fn WinHttpGetProxyForUrl(
+pub(crate) extern "system" fn WinHttpGetProxyForUrl(
     _session: Handle,
     _url: *const u16,
     _options: *const c_void,
@@ -804,7 +803,7 @@ pub extern "system" fn WinHttpGetProxyForUrl(
     0
 }
 
-pub extern "system" fn WinHttpGetProxyForUrlEx(
+pub(crate) extern "system" fn WinHttpGetProxyForUrlEx(
     _resolver: Handle,
     _url: *const u16,
     _options: *const c_void,
@@ -813,7 +812,7 @@ pub extern "system" fn WinHttpGetProxyForUrlEx(
     no_auto_proxy()
 }
 
-pub extern "system" fn WinHttpGetProxyForUrlEx2(
+pub(crate) extern "system" fn WinHttpGetProxyForUrlEx2(
     _resolver: Handle,
     _url: *const u16,
     _options: *const c_void,
@@ -824,7 +823,7 @@ pub extern "system" fn WinHttpGetProxyForUrlEx2(
     no_auto_proxy()
 }
 
-pub extern "system" fn WinHttpGetProxySettingsEx(
+pub(crate) extern "system" fn WinHttpGetProxySettingsEx(
     _resolver: Handle,
     _kind: i32,
     _params: *const c_void,

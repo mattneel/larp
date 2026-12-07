@@ -8,7 +8,6 @@
 //! command. We decode each command when it is queued, so its result is ready
 //! at once; the order of results is the order of commands.
 #![allow(non_snake_case)]
-#![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 use std::alloc::Layout;
 use std::collections::VecDeque;
@@ -157,7 +156,7 @@ fn lock(c: &Connection) -> std::sync::MutexGuard<'_, State> {
     c.state.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-pub extern "system" fn XApuConnect(
+pub(crate) extern "system" fn XApuConnect(
     input: *const ConnectInput,
     output: *mut ConnectOutput,
     handle: *mut *mut Connection,
@@ -238,7 +237,7 @@ pub extern "system" fn XApuConnect(
     S_OK
 }
 
-pub extern "system" fn XApuDisconnect(handle: *mut Connection) -> HRESULT {
+pub(crate) extern "system" fn XApuDisconnect(handle: *mut Connection) -> HRESULT {
     if handle.is_null() {
         return E_INVALIDARG;
     }
@@ -253,7 +252,7 @@ pub extern "system" fn XApuDisconnect(handle: *mut Connection) -> HRESULT {
     S_OK
 }
 
-pub extern "system" fn XApuEnqueueCommand(
+pub(crate) extern "system" fn XApuEnqueueCommand(
     handle: *mut Connection,
     command: *const CommandId,
     total: *mut u32,
@@ -720,7 +719,7 @@ fn process(
     result.output_length = bytes as u32;
 }
 
-pub extern "system" fn XApuDequeueResult(handle: *mut Connection, out: *mut ApuResult) -> HRESULT {
+pub(crate) extern "system" fn XApuDequeueResult(handle: *mut Connection, out: *mut ApuResult) -> HRESULT {
     if handle.is_null() || out.is_null() {
         return E_INVALIDARG;
     }
@@ -737,7 +736,7 @@ pub extern "system" fn XApuDequeueResult(handle: *mut Connection, out: *mut ApuR
     S_OK
 }
 
-pub extern "system" fn XApuGetResultCount(handle: *mut Connection, total: *mut u32) -> u32 {
+pub(crate) extern "system" fn XApuGetResultCount(handle: *mut Connection, total: *mut u32) -> u32 {
     if handle.is_null() {
         return 0;
     }

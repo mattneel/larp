@@ -1,7 +1,6 @@
 //! XSystem: the console's identity and sandbox, and how analytics describe
 //! the device. Fixed values: one offline retail console, the model the user
 //! chose ([`larp_gpu::console`]).
-#![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 use super::xgameruntime::{
     Guid, HRESULT, Interface, Methods, Object, add_ref, missing, put_string,
@@ -195,7 +194,7 @@ mod device_type {
 
     // Our titles import only these registry functions (and `RegOpenKeyExW`
     // below), so no other call can reach the host with our key.
-    pub extern "system" fn RegOpenKeyW(root: Key, sub: *const u16, out: *mut Key) -> u32 {
+    pub(crate) extern "system" fn RegOpenKeyW(root: Key, sub: *const u16, out: *mut Key) -> u32 {
         open(root, sub, out).unwrap_or_else(|| {
             host!("advapi32.dll", "RegOpenKeyW": extern "system" fn(Key, *const u16, *mut Key) -> u32)(
                 root, sub, out,
@@ -203,7 +202,7 @@ mod device_type {
         })
     }
 
-    pub extern "system" fn RegOpenKeyExW(
+    pub(crate) extern "system" fn RegOpenKeyExW(
         root: Key,
         sub: *const u16,
         options: u32,
@@ -217,7 +216,7 @@ mod device_type {
         })
     }
 
-    pub extern "system" fn RegQueryValueExW(
+    pub(crate) extern "system" fn RegQueryValueExW(
         key: Key,
         name: *const u16,
         reserved: *mut u32,
@@ -259,7 +258,7 @@ mod device_type {
         SUCCESS
     }
 
-    pub extern "system" fn RegCloseKey(key: Key) -> u32 {
+    pub(crate) extern "system" fn RegCloseKey(key: Key) -> u32 {
         if key == oem() {
             return SUCCESS;
         }

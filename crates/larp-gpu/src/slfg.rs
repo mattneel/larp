@@ -40,7 +40,6 @@
 //! [`init`] is not called, nothing is loaded, and every hook in
 //! `crate::host`, `crate::dlssfg` and `crate::reflex` sees it as off.
 
-#![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 pub(crate) mod abi;
 

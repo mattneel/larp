@@ -4,7 +4,6 @@
 //! Closing the title's window does the same here; a new launch then starts
 //! `larp` again, which waits for this process to be gone.
 #![allow(non_snake_case)]
-#![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -88,7 +87,7 @@ const SUSPEND_DEADLINE: Duration = Duration::from_secs(1);
 
 const ERROR_INVALID_PARAMETER: u32 = 87;
 
-pub extern "system" fn RegisterAppStateChangeNotification(
+pub(crate) extern "system" fn RegisterAppStateChangeNotification(
     routine: Option<Routine>,
     context: *mut c_void,
     registration: *mut usize,
@@ -96,17 +95,17 @@ pub extern "system" fn RegisterAppStateChangeNotification(
     ROUTINES.register(routine, context, registration)
 }
 
-pub extern "system" fn UnregisterAppStateChangeNotification(registration: usize) {
+pub(crate) extern "system" fn UnregisterAppStateChangeNotification(registration: usize) {
     ROUTINES.unregister(registration);
 }
 
-pub extern "system" fn RegisterAppConstrainedChangeNotification(
+pub(crate) extern "system" fn RegisterAppConstrainedChangeNotification(
     routine: Option<Routine>, context: *mut c_void, registration: *mut usize,
 ) -> u32 {
     CONSTRAINED.register(routine, context, registration)
 }
 
-pub extern "system" fn UnregisterAppConstrainedChangeNotification(registration: usize) {
+pub(crate) extern "system" fn UnregisterAppConstrainedChangeNotification(registration: usize) {
     CONSTRAINED.unregister(registration);
 }
 
@@ -114,7 +113,7 @@ pub extern "system" fn UnregisterAppConstrainedChangeNotification(registration: 
 const TITLE_PROC: PCWSTR = w!("larp.wndproc");
 
 #[allow(clippy::too_many_arguments)] // user32 export: the signature is fixed by the Win32 ABI
-pub extern "system" fn CreateWindowExW(
+pub(crate) extern "system" fn CreateWindowExW(
     ex_style: u32,
     class: PCWSTR,
     name: PCWSTR,
@@ -141,7 +140,7 @@ pub extern "system" fn CreateWindowExW(
 
 /// See [`CreateWindowExW`].
 #[allow(clippy::too_many_arguments)] // user32 export: the signature is fixed by the Win32 ABI
-pub extern "system" fn CreateWindowExA(
+pub(crate) extern "system" fn CreateWindowExA(
     ex_style: u32,
     class: PCSTR,
     name: PCSTR,

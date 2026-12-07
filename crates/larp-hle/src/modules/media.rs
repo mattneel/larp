@@ -4,7 +4,6 @@
 //! opens local files only, with paths on our virtual drives rewritten to
 //! their host folders, and forwards everything else to the host's resolver.
 #![allow(non_snake_case)]
-#![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 use std::collections::HashSet;
 use std::ffi::c_void;
@@ -427,7 +426,7 @@ extern "system" fn cancel(this: *mut Resolver, cookie: Unknown) -> HRESULT {
 }
 
 /// The host's resolver behind our proxy.
-pub extern "system" fn MFCreateSourceResolver(out: *mut *mut Resolver) -> HRESULT {
+pub(crate) extern "system" fn MFCreateSourceResolver(out: *mut *mut Resolver) -> HRESULT {
     if out.is_null() {
         return E_POINTER;
     }

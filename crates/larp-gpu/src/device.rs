@@ -4,7 +4,6 @@
 //! device methods in PC order); console additions follow. Methods we have
 //! not written log their table offset and fail, so a run shows what to
 //! write next.
-#![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 use std::ffi::c_void;
 
@@ -125,7 +124,7 @@ pub(crate) fn device() -> This {
 /// Device creation: `(adapter, parameters, iid, out)`. The parameters start
 /// with the interface version; the rest (ring and scratch sizes, features
 /// to leave out) does not matter to us yet.
-pub extern "system" fn create(
+extern "system" fn create(
     _adapter: *const c_void,
     parameters: *const u32,
     iid: *const Iid,
@@ -197,7 +196,7 @@ const _: () = assert!(size_of::<VirtualMemory>() == 0x20);
 /// `d3d12_xs!D3D12ConfigureVirtualMemoryX`, called before any graphics
 /// allocation. The inputs size console structures we do not have; the
 /// range out is all of user space, since GPU addresses are CPU addresses.
-pub extern "system" fn configure_virtual_memory(config: *mut VirtualMemory) -> HRESULT {
+extern "system" fn configure_virtual_memory(config: *mut VirtualMemory) -> HRESULT {
     // SAFETY: the title passes its configuration (null is tolerated).
     let Some(config) = (unsafe { config.as_mut() }) else {
         return E_INVALIDARG;
@@ -418,3 +417,11 @@ static FUNCTIONS: Table<160> = {
     f[133] = resource::create_at_address as *const (); // 0x428
     Table(f)
 };
+
+/// The device-creation callback, for the title's import table.
+pub const CREATE: extern "system" fn(*const c_void, *const u32, *const Iid, *mut This) -> HRESULT = create;
+/// The virtual-memory configuration callback's address, for the title's
+/// import table.
+pub fn configure_virtual_memory_address() -> usize {
+    configure_virtual_memory as *const () as usize
+}

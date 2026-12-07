@@ -5,7 +5,6 @@
 #![allow(non_snake_case)]
 // Title code calls these through its import table, passing pointers the real
 // API would trust.
-#![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 use std::alloc::{Layout, alloc, dealloc};
 use std::collections::{BTreeMap, HashMap};
@@ -134,7 +133,13 @@ fn address_range(flags: u64) -> (usize, usize) {
     (1 << 32, (1 << bits) - 1)
 }
 
-pub extern "system" fn XMemVirtualAlloc(
+/// Reserves title memory with no base address: the shape the pager and the
+/// piece table use. Returns the arena's address, or null.
+pub fn reserve(size: usize, kind: u32, flags: u64, protect: u32) -> *mut c_void {
+    XMemVirtualAlloc(std::ptr::null_mut(), size, kind, flags, protect)
+}
+
+pub(crate) extern "system" fn XMemVirtualAlloc(
     base: *mut c_void,
     size: usize,
     kind: u32,
@@ -325,7 +330,7 @@ pub struct BasicInformation {
 // all of it is GPU-reachable here (the title's BVH builder, the
 // only caller, wants graphics memory); remember the flags of
 // `XMemVirtualAlloc` regions if a title tells CPU-only memory apart.
-pub extern "system" fn XMemVirtualQuery(
+pub(crate) extern "system" fn XMemVirtualQuery(
     process: HANDLE,
     address: *const c_void,
     out: *mut BasicInformation,
@@ -398,7 +403,7 @@ fn hooks() -> [usize; 2] {
 
 /// The title's general allocator, for middleware too: its hook if it has
 /// one, else [`XMemAllocDefault`].
-pub extern "system" fn XMemAlloc(size: usize, attributes: u64) -> *mut c_void {
+pub(crate) extern "system" fn XMemAlloc(size: usize, attributes: u64) -> *mut c_void {
     match hooks()[0] {
         0 => XMemAllocDefault(size, attributes),
         hook => {
@@ -410,7 +415,7 @@ pub extern "system" fn XMemAlloc(size: usize, attributes: u64) -> *mut c_void {
 }
 
 /// See [`XMemAlloc`].
-pub extern "system" fn XMemFree(address: *mut c_void, attributes: u64) {
+pub(crate) extern "system" fn XMemFree(address: *mut c_void, attributes: u64) {
     match hooks()[1] {
         0 => XMemFreeDefault(address, attributes),
         hook => {
@@ -422,7 +427,7 @@ pub extern "system" fn XMemFree(address: *mut c_void, attributes: u64) {
 }
 
 /// The system allocator behind [`XMemAlloc`].
-pub extern "system" fn XMemAllocDefault(size: usize, attributes: u64) -> *mut c_void {
+pub(crate) extern "system" fn XMemAllocDefault(size: usize, attributes: u64) -> *mut c_void {
     if attributes & ALLOC_32BIT != 0 {
         return XMemVirtualAlloc(
             std::ptr::null_mut(),
@@ -456,7 +461,7 @@ pub extern "system" fn XMemAllocDefault(size: usize, attributes: u64) -> *mut c_
 }
 
 /// Frees what [`XMemAllocDefault`] returned, given the same attributes.
-pub extern "system" fn XMemFreeDefault(address: *mut c_void, attributes: u64) {
+pub(crate) extern "system" fn XMemFreeDefault(address: *mut c_void, attributes: u64) {
     if address.is_null() {
         return;
     }
@@ -477,7 +482,7 @@ pub extern "system" fn XMemFreeDefault(address: *mut c_void, attributes: u64) {
 }
 
 /// A retail console has no tools memory.
-pub extern "system" fn XMemIsToolsMemAvailable() -> BOOL {
+pub(crate) extern "system" fn XMemIsToolsMemAvailable() -> BOOL {
     0
 }
 
@@ -766,7 +771,7 @@ fn physical() -> MutexGuard<'static, Physical> {
 }
 
 /// `count` is in and out (pages wanted, pages given); all or nothing here.
-pub extern "system" fn XMemAllocatePhysicalPages(
+pub(crate) extern "system" fn XMemAllocatePhysicalPages(
     flags: u64,
     count: *mut usize,
     pages: *mut usize,
@@ -843,7 +848,7 @@ pub extern "system" fn XMemAllocatePhysicalPages(
 const FRAMES: usize = PAGE >> 12;
 
 /// Pages still mapped stay readable through their views until unmapped.
-pub extern "system" fn XMemFreePhysicalPages(n: usize, pages: *const usize) -> BOOL {
+pub(crate) extern "system" fn XMemFreePhysicalPages(n: usize, pages: *const usize) -> BOOL {
     if pages.is_null() {
         return 0;
     }
@@ -857,7 +862,7 @@ pub extern "system" fn XMemFreePhysicalPages(n: usize, pages: *const usize) -> B
 
 /// Maps `n` pages at `address`, in place of what is mapped there; null
 /// `pages` unmaps. Returns `address`, or null if a page or the host fails.
-pub extern "system" fn XMemMapPhysicalPages(
+pub(crate) extern "system" fn XMemMapPhysicalPages(
     address: *mut c_void,
     n: usize,
     pages: *const usize,
@@ -1025,7 +1030,7 @@ fn shown_already(physical: &Physical, base: usize, pages: &[usize]) -> bool {
 
 /// One page at each address; null `pages`, or a page number 0, unmaps
 /// (the title passes 0 for addresses to clear).
-pub extern "system" fn XMemMapPhysicalPagesScatter(
+pub(crate) extern "system" fn XMemMapPhysicalPagesScatter(
     addresses: *const *mut c_void,
     n: usize,
     pages: *const usize,
@@ -1506,7 +1511,7 @@ pub struct WorkingSet {
 // shortcut: all fields are filled whatever the flags ask for, and use is
 // not split by bandwidth class (GPU-optimal use reads 0); track
 // allocations per class if a title budgets from that field.
-pub extern "system" fn XMemGetWorkingSetStatistics(_which: u32, out: *mut WorkingSet) -> BOOL {
+pub(crate) extern "system" fn XMemGetWorkingSetStatistics(_which: u32, out: *mut WorkingSet) -> BOOL {
     if out.is_null() {
         return 0;
     }
@@ -1549,7 +1554,7 @@ pub extern "system" fn XMemGetWorkingSetStatistics(_which: u32, out: *mut Workin
 
 /// Hands title memory (standard, in 2 MiB pages) to the system. The other
 /// transfers involve tools memory, which a retail console has none of.
-pub extern "system" fn XMemTransferMemory(kind: u32, size: usize) -> BOOL {
+pub(crate) extern "system" fn XMemTransferMemory(kind: u32, size: usize) -> BOOL {
     const TITLE_TO_SYSTEM: u32 = 0;
     tracing::debug!(kind, size, "XMemTransferMemory: called");
     if size == 0 {

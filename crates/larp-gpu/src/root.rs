@@ -4,7 +4,6 @@
 //! versioned form): the description is laid out as on PC, and the blob it
 //! returns works as the console's, whose two methods sit in the same slots.
 //! The console's own flags (bit 24 and up) are dropped first.
-#![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 use std::ffi::{CStr, c_void};
 use std::sync::OnceLock;
@@ -87,7 +86,7 @@ fn without_console_flags(desc: Desc) -> Desc {
 }
 
 /// `d3d12_xs!D3D12SerializeRootSignature`.
-pub extern "system" fn serialize(
+extern "system" fn serialize(
     desc: *const Desc,
     version: u32,
     blob: *mut *mut c_void,
@@ -114,7 +113,7 @@ pub extern "system" fn serialize(
 }
 
 /// `d3d12_xs!D3D12SerializeVersionedRootSignature`.
-pub extern "system" fn serialize_versioned(
+extern "system" fn serialize_versioned(
     desc: *const VersionedDesc,
     blob: *mut *mut c_void,
     error: *mut *mut c_void,
@@ -143,7 +142,7 @@ type Deserialize =
 /// host's serialization, so the host's deserializer reads them, and its
 /// object (IUnknown, then the description getter) is laid out as the
 /// console's. The title's upscaler asks with the PC interface id.
-pub extern "system" fn create_deserializer(
+extern "system" fn create_deserializer(
     blob: *const u8,
     size: usize,
     iid: *const Iid,
@@ -206,3 +205,14 @@ static FUNCTIONS: Table<24> = {
     f[7] = object::parent_device as *const (); // 0x38
     Table(f)
 };
+
+/// The root-signature callbacks' addresses, for the title's import table.
+pub fn serialize_address() -> usize {
+    serialize as *const () as usize
+}
+pub fn serialize_versioned_address() -> usize {
+    serialize_versioned as *const () as usize
+}
+pub fn create_deserializer_address() -> usize {
+    create_deserializer as *const () as usize
+}

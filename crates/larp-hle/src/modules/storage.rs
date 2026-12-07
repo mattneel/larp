@@ -2,7 +2,6 @@
 //! (`runtime::Title::storage`, under the data directory, never the cache)
 //! with the quota its manifest declares, seen by the title as a drive
 //! (`files`).
-#![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 use std::path::Path;
 

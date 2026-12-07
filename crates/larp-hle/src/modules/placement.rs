@@ -53,7 +53,6 @@
 #![allow(non_snake_case)]
 // Title code calls this through its import table, passing pointers the real
 // API would trust.
-#![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 use std::ffi::c_void;
 use std::sync::atomic::AtomicU64;
@@ -376,7 +375,7 @@ const CREATE_SUSPENDED: u32 = 4;
 /// A title image's new thread, bound where the title's threads run (the
 /// module's text) before it runs: created suspended, bound, then let go
 /// unless the title asked for it suspended.
-pub extern "system" fn CreateThread(
+pub(crate) extern "system" fn CreateThread(
     attributes: *const c_void,
     stack: usize,
     start: *const c_void,
@@ -402,7 +401,7 @@ pub extern "system" fn CreateThread(
 /// A title image's mask for a thread: in [`Mode::Fast`] not passed on (the
 /// module's text; the answer is the mask the thread is taken to have, the
 /// better cores); in the other modes the host's call as it is.
-pub extern "system" fn SetThreadAffinityMask(thread: *mut c_void, mask: usize) -> usize {
+pub(crate) extern "system" fn SetThreadAffinityMask(thread: *mut c_void, mask: usize) -> usize {
     static SAID: std::sync::Once = std::sync::Once::new();
     match bound_to() {
         Some(bound) => {
@@ -497,7 +496,7 @@ fn said(mask: u64, host: Option<u64>, done: bool) {
 
 /// The title's placement of a thread: not passed on, or translated from the
 /// console's processors to the host's, by the mode (the module's text).
-pub extern "system" fn SetThreadGroupAffinity(
+pub(crate) extern "system" fn SetThreadGroupAffinity(
     thread: *mut c_void,
     affinity: *const GroupAffinity,
     previous: *mut GroupAffinity,

@@ -9,7 +9,6 @@
 //! and the 64 KiB tiling (0x50). The other slots log and fail.
 #![allow(non_snake_case)]
 // Title code passes pointers the real library would trust.
-#![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -69,7 +68,7 @@ fn suggested(desc: &ResourceDesc) -> Swizzle {
 
 /// `(desc, flags, out layout)`; the title passes flags 0 and puts the
 /// result in the description's layout field.
-pub extern "system" fn XGSuggestSwizzleMode(
+pub(crate) extern "system" fn XGSuggestSwizzleMode(
     desc: *const ResourceDesc,
     _flags: u32,
     out: *mut u32,
@@ -101,7 +100,7 @@ fn computer<'a>(this: This) -> &'a Computer {
     unsafe { &*this }
 }
 
-pub extern "system" fn XGCreateTextureComputer(
+pub(crate) extern "system" fn XGCreateTextureComputer(
     desc: *const ResourceDesc,
     out: *mut This,
 ) -> HRESULT {

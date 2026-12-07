@@ -9,7 +9,6 @@
 //! added to every title query that was open for it when the list has run;
 //! the title's `ResolveQueryData` stores the answers into its buffer when
 //! the resolving list has run (`crate::list` `resolve_queries`).
-#![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};

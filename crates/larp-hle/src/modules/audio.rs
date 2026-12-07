@@ -14,7 +14,6 @@
 //! the coprocessor inside `System_Create` and waits there for its first
 //! command to be acknowledged; the title uses only XMA contexts.
 #![allow(non_snake_case)]
-#![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 use std::alloc::Layout;
 use std::collections::{BTreeMap, VecDeque};
@@ -316,7 +315,7 @@ fn unlock_audio_pages(ptr: *mut u8, size: usize) {
 /// decide whether the call is valid.
 // shortcut: the cached and non-cached sizes are not enforced as limits;
 // enforce them if a title relies on running out.
-pub extern "system" fn ApuCreateHeap(cached: u32, non_cached: u32) -> HRESULT {
+pub(crate) extern "system" fn ApuCreateHeap(cached: u32, non_cached: u32) -> HRESULT {
     const ALREADY_ALLOCATED: HRESULT = 0x8ACA_0001_u32 as i32;
     if cached == 0 {
         return E_INVALIDARG;
@@ -332,7 +331,7 @@ pub extern "system" fn ApuCreateHeap(cached: u32, non_cached: u32) -> HRESULT {
 }
 
 /// The host address of a device address, null outside the heap.
-pub extern "system" fn ApuMapApuAddress(apu: u32) -> *mut c_void {
+pub(crate) extern "system" fn ApuMapApuAddress(apu: u32) -> *mut c_void {
     heap_unmap(apu).map_or(std::ptr::null_mut(), |p| p.cast())
 }
 
@@ -372,7 +371,7 @@ fn heap_bytes<'a>(apu: u32, len: usize) -> Option<&'a mut [u8]> {
         .then(|| unsafe { std::slice::from_raw_parts_mut((host + offset) as *mut u8, len) })
 }
 
-pub extern "system" fn ApuAlloc(
+pub(crate) extern "system" fn ApuAlloc(
     out: *mut *mut c_void,
     apu: *mut u32,
     size: u32,
@@ -417,7 +416,7 @@ pub struct ApuHeapState {
 /// allocation), lost what blocks were rounded up by.
 // shortcut: blocks are separate host allocations, so the free space is one
 // block, as large as all of it.
-pub extern "system" fn ApuHeapGetState(state: *mut ApuHeapState, flags: u32) -> HRESULT {
+pub(crate) extern "system" fn ApuHeapGetState(state: *mut ApuHeapState, flags: u32) -> HRESULT {
     const NOT_ALLOCATED: HRESULT = 0x8ACA_0002_u32 as i32;
     let non_cached = match flags {
         1 => false,
@@ -446,15 +445,15 @@ pub extern "system" fn ApuHeapGetState(state: *mut ApuHeapState, flags: u32) -> 
     S_OK
 }
 
-pub extern "system" fn ApuFree(ptr: *mut c_void) {
+pub(crate) extern "system" fn ApuFree(ptr: *mut c_void) {
     heap_free(ptr.cast());
 }
 
-pub extern "system" fn ApuMapVirtualAddress(ptr: *const c_void) -> u32 {
+pub(crate) extern "system" fn ApuMapVirtualAddress(ptr: *const c_void) -> u32 {
     heap_map(ptr as usize)
 }
 
-pub extern "system" fn ApuIsVirtualAddressValid(ptr: *const c_void, align: u32) -> bool {
+pub(crate) extern "system" fn ApuIsVirtualAddressValid(ptr: *const c_void, align: u32) -> bool {
     let apu = heap_map(ptr as usize);
     apu != 0 && (align == 0 || apu.is_multiple_of(align))
 }
@@ -476,7 +475,7 @@ const CONTEXT_BYTES: [usize; 6] = [32, 256, 256, 16, 64, 256];
 
 static CONTEXTS: Mutex<Option<[usize; 6]>> = Mutex::new(None);
 
-pub extern "system" fn AcpHalAllocateShapeContexts(contexts: *mut ShapeContexts) -> HRESULT {
+pub(crate) extern "system" fn AcpHalAllocateShapeContexts(contexts: *mut ShapeContexts) -> HRESULT {
     if contexts.is_null() {
         return E_INVALIDARG;
     }
@@ -515,7 +514,7 @@ pub extern "system" fn AcpHalAllocateShapeContexts(contexts: *mut ShapeContexts)
     S_OK
 }
 
-pub extern "system" fn AcpHalReleaseShapeContexts() -> HRESULT {
+pub(crate) extern "system" fn AcpHalReleaseShapeContexts() -> HRESULT {
     match lock(&CONTEXTS).take() {
         Some(arrays) => {
             *XMA.write().unwrap_or_else(|e| e.into_inner()) = Xma::EMPTY;
@@ -1493,7 +1492,7 @@ extern "system" fn release(this: *mut Acp) {
     drop(unsafe { Box::from_raw(this) });
 }
 
-pub extern "system" fn AcpHalCreate(out: *mut *mut Acp) -> HRESULT {
+pub(crate) extern "system" fn AcpHalCreate(out: *mut *mut Acp) -> HRESULT {
     if out.is_null() {
         return E_INVALIDARG;
     }

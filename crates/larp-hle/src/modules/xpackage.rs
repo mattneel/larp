@@ -1,7 +1,6 @@
 //! XPackage: the title's own installation, complete and launchable, with
 //! every chunk ready; no other package (content, add-ons) is installed.
 //! The package is the folder of the title's executable (`G:` to the title).
-#![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 use std::ffi::{c_char, c_void};
 use std::path::Path;

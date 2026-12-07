@@ -8,7 +8,6 @@
 //! async block's system area holds its status and result size, so both
 //! stay readable after our state for the call is gone.
 #![allow(non_snake_case)]
-#![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 use std::collections::{HashMap, VecDeque};
 use std::ffi::c_void;
@@ -277,7 +276,7 @@ fn queue(handle: *const Queue) -> Option<Arc<Queue>> {
     }
 }
 
-pub fn XTaskQueueCreate(work: u32, completion: u32, out: *mut *const Queue) -> HRESULT {
+pub(crate) fn XTaskQueueCreate(work: u32, completion: u32, out: *mut *const Queue) -> HRESULT {
     let (Some(work), Some(completion)) = (Mode::from_raw(work), Mode::from_raw(completion)) else {
         return E_INVALIDARG;
     };
@@ -291,7 +290,7 @@ pub fn XTaskQueueCreate(work: u32, completion: u32, out: *mut *const Queue) -> H
 }
 
 /// A port handle points at the port, which its queue keeps alive.
-pub fn XTaskQueueGetPort(handle: *const Queue, port: u32, out: *mut *const c_void) -> HRESULT {
+pub(crate) fn XTaskQueueGetPort(handle: *const Queue, port: u32, out: *mut *const c_void) -> HRESULT {
     let Some(queue) = queue(handle) else {
         return E_INVALIDARG;
     };
@@ -303,7 +302,7 @@ pub fn XTaskQueueGetPort(handle: *const Queue, port: u32, out: *mut *const c_voi
     S_OK
 }
 
-pub fn XTaskQueueCreateComposite(
+pub(crate) fn XTaskQueueCreateComposite(
     work: *const c_void,
     completion: *const c_void,
     out: *mut *const Queue,
@@ -324,7 +323,7 @@ pub fn XTaskQueueCreateComposite(
     S_OK
 }
 
-pub fn XTaskQueueDuplicateHandle(handle: *const Queue, out: *mut *const Queue) -> HRESULT {
+pub(crate) fn XTaskQueueDuplicateHandle(handle: *const Queue, out: *mut *const Queue) -> HRESULT {
     match queue(handle) {
         Some(queue) if !out.is_null() => {
             // SAFETY: checked non-null.
@@ -335,7 +334,7 @@ pub fn XTaskQueueDuplicateHandle(handle: *const Queue, out: *mut *const Queue) -
     }
 }
 
-pub fn XTaskQueueCloseHandle(handle: *const Queue) {
+pub(crate) fn XTaskQueueCloseHandle(handle: *const Queue) {
     if !handle.is_null() {
         // SAFETY: a handle we returned; this drops its reference.
         unsafe { Arc::decrement_strong_count(handle) };
@@ -345,7 +344,7 @@ pub fn XTaskQueueCloseHandle(handle: *const Queue) {
 /// Runs one queued callback of a manual port; false if none came in time,
 /// or none can come: the queue was terminated (which ends a wait under way,
 /// as a dispatcher thread's loop expects).
-pub fn XTaskQueueDispatch(handle: *const Queue, port: u32, timeout_ms: u32) -> bool {
+pub(crate) fn XTaskQueueDispatch(handle: *const Queue, port: u32, timeout_ms: u32) -> bool {
     let Some(queue) = queue(handle) else {
         return false;
     };
@@ -364,7 +363,7 @@ pub fn XTaskQueueDispatch(handle: *const Queue, port: u32, timeout_ms: u32) -> b
     }
 }
 
-pub fn XTaskQueueSubmitDelayedCallback(
+pub(crate) fn XTaskQueueSubmitDelayedCallback(
     handle: *const Queue,
     port: u32,
     delay_ms: u32,
@@ -379,7 +378,7 @@ pub fn XTaskQueueSubmitDelayedCallback(
 
 /// Cancels what is still queued (callbacks see `canceled`), refuses new
 /// work, then calls `callback`.
-pub fn XTaskQueueTerminate(
+pub(crate) fn XTaskQueueTerminate(
     handle: *const Queue,
     _wait: bool,
     context: *mut c_void,
@@ -407,7 +406,7 @@ pub fn XTaskQueueTerminate(
 
 static NEXT_TOKEN: AtomicU64 = AtomicU64::new(1);
 
-pub fn XTaskQueueRegisterMonitor(
+pub(crate) fn XTaskQueueRegisterMonitor(
     handle: *const Queue,
     context: *mut c_void,
     callback: Option<MonitorCallback>,
@@ -426,14 +425,14 @@ pub fn XTaskQueueRegisterMonitor(
     S_OK
 }
 
-pub fn XTaskQueueUnregisterMonitor(handle: *const Queue, token: u64) {
+pub(crate) fn XTaskQueueUnregisterMonitor(handle: *const Queue, token: u64) {
     if let Some(queue) = queue(handle) {
         lock(&queue.monitors).retain(|m| m.0 != token);
     }
 }
 
 /// A new handle to the process queue, if there is one.
-pub fn XTaskQueueGetCurrentProcessTaskQueue(out: *mut *const Queue) -> bool {
+pub(crate) fn XTaskQueueGetCurrentProcessTaskQueue(out: *mut *const Queue) -> bool {
     let found = process_queue();
     if !out.is_null() {
         // SAFETY: checked non-null.
@@ -442,7 +441,7 @@ pub fn XTaskQueueGetCurrentProcessTaskQueue(out: *mut *const Queue) -> bool {
     found.is_some()
 }
 
-pub fn XTaskQueueSetCurrentProcessTaskQueue(handle: *const Queue) {
+pub(crate) fn XTaskQueueSetCurrentProcessTaskQueue(handle: *const Queue) {
     let new = if handle.is_null() {
         None
     } else {
@@ -530,7 +529,7 @@ fn release(block: *mut AsyncBlock) {
     }
 }
 
-pub fn XAsyncBegin(
+pub(crate) fn XAsyncBegin(
     block: *mut AsyncBlock,
     context: *mut c_void,
     identity: *const c_void,
@@ -563,7 +562,7 @@ pub fn XAsyncBegin(
 }
 
 /// Queues the provider's `DoWork` on the block's work port.
-pub fn XAsyncSchedule(block: *mut AsyncBlock, delay_ms: u32) -> HRESULT {
+pub(crate) fn XAsyncSchedule(block: *mut AsyncBlock, delay_ms: u32) -> HRESULT {
     extern "system" fn work(block: *mut c_void, canceled: bool) {
         let block = block.cast::<AsyncBlock>();
         let Some(call) = call(block) else { return };
@@ -589,7 +588,7 @@ pub fn XAsyncSchedule(block: *mut AsyncBlock, delay_ms: u32) -> HRESULT {
 
 /// Records the result (the first one wins), wakes waiters and queues the
 /// completion routine on the block's completion port.
-pub fn XAsyncComplete(block: *mut AsyncBlock, result: HRESULT, required_size: usize) {
+pub(crate) fn XAsyncComplete(block: *mut AsyncBlock, result: HRESULT, required_size: usize) {
     extern "system" fn complete(block: *mut c_void, _canceled: bool) {
         let block = block.cast::<AsyncBlock>();
         // SAFETY: read before the status was published; see below.
@@ -627,7 +626,7 @@ pub fn XAsyncComplete(block: *mut AsyncBlock, result: HRESULT, required_size: us
     }
 }
 
-pub fn XAsyncGetStatus(block: *mut AsyncBlock, wait: bool) -> HRESULT {
+pub(crate) fn XAsyncGetStatus(block: *mut AsyncBlock, wait: bool) -> HRESULT {
     if block.is_null() {
         return E_INVALIDARG;
     }
@@ -638,7 +637,7 @@ pub fn XAsyncGetStatus(block: *mut AsyncBlock, wait: bool) -> HRESULT {
     status(block)
 }
 
-pub fn XAsyncGetResultSize(block: *mut AsyncBlock, out: *mut usize) -> HRESULT {
+pub(crate) fn XAsyncGetResultSize(block: *mut AsyncBlock, out: *mut usize) -> HRESULT {
     if block.is_null() || out.is_null() {
         return E_INVALIDARG;
     }
@@ -654,7 +653,7 @@ pub fn XAsyncGetResultSize(block: *mut AsyncBlock, out: *mut usize) -> HRESULT {
 
 /// Asks the provider to cancel; the call fails with `E_ABORT` unless the
 /// provider completed it first.
-pub fn XAsyncCancel(block: *mut AsyncBlock) {
+pub(crate) fn XAsyncCancel(block: *mut AsyncBlock) {
     if let Some(call) = call(block) {
         call.provider(OP_CANCEL, block, 0, std::ptr::null_mut());
         XAsyncComplete(block, E_ABORT, 0);
@@ -662,7 +661,7 @@ pub fn XAsyncCancel(block: *mut AsyncBlock) {
 }
 
 /// Has the provider write the result into `buffer`, then ends the call.
-pub fn XAsyncGetResult(
+pub(crate) fn XAsyncGetResult(
     block: *mut AsyncBlock,
     identity: *const c_void,
     buffer_size: usize,
@@ -701,7 +700,7 @@ pub fn XAsyncGetResult(
 
 /// Starts a call on `block` that is already over: it completes with `hr`
 /// and no result data, through the block's completion port as usual.
-pub fn finished(block: *mut AsyncBlock, identity: *const c_void, hr: HRESULT) -> HRESULT {
+pub(crate) fn finished(block: *mut AsyncBlock, identity: *const c_void, hr: HRESULT) -> HRESULT {
     finished_with(
         block,
         identity,
@@ -711,7 +710,7 @@ pub fn finished(block: *mut AsyncBlock, identity: *const c_void, hr: HRESULT) ->
 
 /// Like [`finished`], with the bytes `XAsyncGetResult` hands out for
 /// `identity` (an error has none).
-pub fn finished_with(
+pub(crate) fn finished_with(
     block: *mut AsyncBlock,
     identity: *const c_void,
     result: Result<Vec<u8>, HRESULT>,
@@ -763,7 +762,7 @@ pub fn finished_with(
 
 /// Like [`finished_with`], but the result comes from `work`, run on a
 /// thread of ours; the call stays pending until it returns (a dialog, say).
-pub fn pending_with(
+pub(crate) fn pending_with(
     block: *mut AsyncBlock,
     identity: *const c_void,
     work: impl FnOnce() -> Result<Vec<u8>, HRESULT> + Send + 'static,
@@ -821,7 +820,7 @@ pub fn pending_with(
 
 /// The result of a call begun with [`finished_with`] for `identity`, as a
 /// `T` written through `out`.
-pub fn result<T>(block: *mut AsyncBlock, identity: *const c_void, out: *mut T) -> HRESULT {
+pub(crate) fn result<T>(block: *mut AsyncBlock, identity: *const c_void, out: *mut T) -> HRESULT {
     XAsyncGetResult(
         block,
         identity,
@@ -832,7 +831,7 @@ pub fn result<T>(block: *mut AsyncBlock, identity: *const c_void, out: *mut T) -
 }
 
 /// The bytes of a value, for [`finished_with`].
-pub fn bytes<T: Copy>(value: T) -> Vec<u8> {
+pub(crate) fn bytes<T: Copy>(value: T) -> Vec<u8> {
     // SAFETY: a `Copy` value is plain data; padding bytes are never read.
     unsafe { std::slice::from_raw_parts((&raw const value).cast::<u8>(), size_of::<T>()) }.to_vec()
 }
@@ -841,7 +840,7 @@ type Work = extern "system" fn(*mut AsyncBlock) -> HRESULT;
 
 /// Runs `work` on the block's work port as an async call of its own; its
 /// return value is the call's result.
-pub fn XAsyncRun(block: *mut AsyncBlock, work: Option<Work>) -> HRESULT {
+pub(crate) fn XAsyncRun(block: *mut AsyncBlock, work: Option<Work>) -> HRESULT {
     extern "system" fn provider(op: u32, data: *const ProviderData) -> HRESULT {
         // SAFETY: the runtime passes valid provider data.
         let data = unsafe { &*data };

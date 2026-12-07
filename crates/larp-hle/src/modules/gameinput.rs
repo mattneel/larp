@@ -9,7 +9,6 @@
 #![allow(non_snake_case)]
 // Title code calls these through the objects, passing pointers the real API
 // would trust.
-#![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 use std::collections::VecDeque;
 use std::ffi::c_void;
@@ -957,7 +956,7 @@ type This = *const Object;
 type Out = *mut *const c_void;
 
 /// The DLL's only export (ordinal 1): the input object, static and shared.
-pub extern "system" fn GameInputCreate(out: *mut This) -> HRESULT {
+pub(crate) extern "system" fn GameInputCreate(out: *mut This) -> HRESULT {
     tracing::debug!("GameInputCreate: called");
     if out.is_null() {
         return E_INVALIDARG;

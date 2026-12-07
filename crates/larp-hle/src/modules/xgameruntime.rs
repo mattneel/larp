@@ -18,7 +18,6 @@
 #![allow(non_snake_case)]
 // Title code calls these through its import table, passing pointers the real
 // API would trust.
-#![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 use std::ffi::{CStr, c_char, c_void};
 use std::sync::Mutex;
@@ -113,13 +112,13 @@ const AREAS: &[&[Interface]] = &[
 ];
 
 /// `AddRef` and `Release`.
-pub extern "system" fn add_ref(_: *const Object) -> u32 {
+pub(crate) extern "system" fn add_ref(_: *const Object) -> u32 {
     1
 }
 
 /// A slot nobody has needed yet; logged with its area. Wrong for a slot
 /// that returns `bool` or a value.
-pub extern "system" fn missing<const SLOT: usize>(this: *const Object) -> HRESULT {
+pub(crate) extern "system" fn missing<const SLOT: usize>(this: *const Object) -> HRESULT {
     // SAFETY: title code calls methods on objects we handed out.
     let area = unsafe { (*this).area };
     tracing::warn!(
@@ -131,7 +130,7 @@ pub extern "system" fn missing<const SLOT: usize>(this: *const Object) -> HRESUL
 }
 
 /// Writes `value` through `out` if it is non-null.
-pub fn put<T>(out: *mut T, value: T) -> HRESULT {
+pub(crate) fn put<T>(out: *mut T, value: T) -> HRESULT {
     if out.is_null() {
         return xasync::E_INVALIDARG;
     }
@@ -142,7 +141,7 @@ pub fn put<T>(out: *mut T, value: T) -> HRESULT {
 
 /// Copies `text` and a NUL into the title's `size`-byte buffer and reports
 /// the bytes used, as the runtime's string getters do.
-pub fn put_string(text: &str, size: usize, buffer: *mut u8, used: *mut usize) -> HRESULT {
+pub(crate) fn put_string(text: &str, size: usize, buffer: *mut u8, used: *mut usize) -> HRESULT {
     let len = text.len() + 1;
     if buffer.is_null() || size < len {
         return xasync::E_NOT_SUFFICIENT_BUFFER;
@@ -160,34 +159,34 @@ pub fn put_string(text: &str, size: usize, buffer: *mut u8, used: *mut usize) ->
 }
 
 /// The title's NUL-terminated string, if any.
-pub fn text(s: *const c_char) -> Option<String> {
+pub(crate) fn text(s: *const c_char) -> Option<String> {
     // SAFETY: the title passes a NUL-terminated string or null.
     (!s.is_null()).then(|| unsafe { CStr::from_ptr(s) }.to_string_lossy().into_owned())
 }
 
 /// A new registration token for callbacks we never call (events nobody
 /// raises offline).
-pub fn token() -> u64 {
+pub(crate) fn token() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
-pub extern "system" fn XGameRuntimeInitialize() -> HRESULT {
+pub(crate) extern "system" fn XGameRuntimeInitialize() -> HRESULT {
     tracing::debug!("XGameRuntimeInitialize: called");
     S_OK
 }
 
-pub extern "system" fn XGameRuntimeUninitialize() {
+pub(crate) extern "system" fn XGameRuntimeUninitialize() {
     tracing::debug!("XGameRuntimeUninitialize: called");
 }
 
 /// The arguments identify the title's build of the stub; not checked.
-pub extern "system" fn InitializeApiImpl(version: u64, build: u64) -> HRESULT {
+pub(crate) extern "system" fn InitializeApiImpl(version: u64, build: u64) -> HRESULT {
     tracing::debug!(version, build, "InitializeApiImpl: called");
     S_OK
 }
 
-pub extern "system" fn InitializeApiImplEx(version: u64, build: u64, flags: u64) -> HRESULT {
+pub(crate) extern "system" fn InitializeApiImplEx(version: u64, build: u64, flags: u64) -> HRESULT {
     tracing::debug!(version, build, flags, "InitializeApiImplEx: called");
     S_OK
 }
@@ -195,7 +194,7 @@ pub extern "system" fn InitializeApiImplEx(version: u64, build: u64, flags: u64)
 /// The stub prefers this one when present. It passes the same three values
 /// and a pointer to the title's initialisation options, null unless the
 /// title initialises with options (the title does not).
-pub extern "system" fn InitializeApiImplEx2(
+pub(crate) extern "system" fn InitializeApiImplEx2(
     version: u64,
     build: u64,
     flags: u64,
@@ -205,13 +204,13 @@ pub extern "system" fn InitializeApiImplEx2(
     S_OK
 }
 
-pub extern "system" fn UninitializeApiImpl() {
+pub(crate) extern "system" fn UninitializeApiImpl() {
     tracing::debug!("UninitializeApiImpl: called");
 }
 
 /// The object for an implemented (provider, interface id); others fail,
 /// each pair logged once.
-pub extern "system" fn QueryApiImpl(
+pub(crate) extern "system" fn QueryApiImpl(
     provider: *const Guid,
     iid: *const Guid,
     out: *mut *mut c_void,
@@ -252,7 +251,7 @@ pub extern "system" fn QueryApiImpl(
     NOT_SUPPORTED
 }
 
-pub extern "system" fn XErrorReport(hr: HRESULT, message: *const c_char) {
+pub(crate) extern "system" fn XErrorReport(hr: HRESULT, message: *const c_char) {
     let message = if message.is_null() {
         "".into()
     } else {

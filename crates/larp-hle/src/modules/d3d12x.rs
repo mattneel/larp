@@ -19,7 +19,7 @@ extern "system" fn create_device(
 ) -> HRESULT {
     larp_gpu::resource::use_allocator(super::xmem::XMemAlloc, super::xmem::XMemFree);
     larp_gpu::on_failure(host_gpu_failed);
-    device::create(adapter, parameters, iid, out)
+    (device::CREATE)(adapter, parameters, iid, out)
 }
 
 /// A host GPU failure ends the run like a crash: reported to the crash log,
@@ -69,7 +69,7 @@ pub(crate) fn module() -> HleModule {
         exports: vec![
             HleExport {
                 name: "D3D12ConfigureVirtualMemoryX",
-                address: device::configure_virtual_memory as *const () as usize,
+                address: device::configure_virtual_memory_address(),
             },
             HleExport {
                 name: "D3D12XboxCreateDevice",
@@ -77,16 +77,16 @@ pub(crate) fn module() -> HleModule {
             },
             HleExport {
                 name: "D3D12SerializeRootSignature",
-                address: larp_gpu::root::serialize as *const () as usize,
+                address: larp_gpu::root::serialize_address(),
             },
             HleExport {
                 name: "D3D12SerializeVersionedRootSignature",
-                address: larp_gpu::root::serialize_versioned as *const () as usize,
+                address: larp_gpu::root::serialize_versioned_address(),
             },
             // The AMD upscaler's (Series S).
             HleExport {
                 name: "D3D12CreateRootSignatureDeserializer",
-                address: larp_gpu::root::create_deserializer as *const () as usize,
+                address: larp_gpu::root::create_deserializer_address(),
             },
             // A data import: the title reads the id at this address.
             HleExport {
