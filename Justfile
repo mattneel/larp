@@ -11,11 +11,15 @@ default: help
 # formatting drift, so run `just fmt-check` separately.
 
 # Full gate, same steps and order as tools/check.ps1 (and CI).
-check: test lint lint-diagnostics diag invariants build
+check: test test-shader-diagnostics lint lint-diagnostics diag invariants build
 
 # Run every workspace test.
 test:
     cargo test --workspace --locked
+
+# The shader tests again with the diagnostics feature, as upstream's CI runs them.
+test-shader-diagnostics:
+    cargo test -p larp-shader --features diagnostics --locked
 
 # Clippy over all targets with warnings denied.
 lint:

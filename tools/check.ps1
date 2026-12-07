@@ -31,6 +31,7 @@ $ErrorActionPreference = 'Stop'
 
 $steps = @(
     @{ Name = 'test'; Kind = 'test'; Args = @('test', '--workspace', '--locked') },
+    @{ Name = 'test-shader-diagnostics'; Kind = 'test'; Args = @('test', '-p', 'larp-shader', '--features', 'diagnostics', '--locked') },
     @{ Name = 'clippy'; Kind = 'lint'; Args = @('clippy', '--workspace', '--all-targets', '--locked', '--', '-D', 'warnings') },
     @{ Name = 'clippy-diagnostics'; Kind = 'lint'; Args = @('clippy', '--workspace', '--all-targets', '--features', 'diagnostics', '--locked', '--', '-D', 'warnings') },
     @{ Name = 'check-diagnostics'; Kind = 'check'; Args = @('check', '--workspace', '--features', 'diagnostics') },
