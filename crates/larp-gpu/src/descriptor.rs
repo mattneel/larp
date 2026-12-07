@@ -1713,7 +1713,7 @@ pub(crate) extern "system" fn copy_simple(_: This, count: u32, dst: u64, src: u6
 
 /// Device method: ranges of descriptors (start and count each) gathered
 /// from the sources and scattered to the destinations, in order.
-#[allow(clippy::too_many_arguments)] // the method's own arguments
+#[allow(clippy::too_many_arguments)] // the device method's signature, fixed by the title's ABI
 pub(crate) extern "system" fn copy(
     _: This,
     dst_ranges: u32,

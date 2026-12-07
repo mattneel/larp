@@ -14,6 +14,15 @@
 //! [`frame`] frame pacing, [`object`] what all console graphics objects
 //! share, [`console`] which console model the title sees. Planned:
 //! `present` (swap chain).
+//!
+//! Lint policy: `clippy::not_unsafe_ptr_arg_deref` is allowed only in the
+//! modules that export the title's callback ABI ([`device`], [`resource`],
+//! [`list`], and the rest of the D3D12X objects). Those callbacks are safe
+//! `extern "system"` functions: the function-pointer type cannot be
+//! `unsafe fn`, and the pointed-to title memory is validated by the
+//! emulator's memory model, not by the Rust type system. The lint cannot
+//! express that boundary; do not add the allow to code that is not an FFI
+//! export.
 
 mod submitzones;
 pub mod framewaits;

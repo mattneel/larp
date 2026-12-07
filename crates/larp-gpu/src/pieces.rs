@@ -710,7 +710,7 @@ pub fn make(object: usize, vtable: usize, system: usize, len: usize, bind: u16) 
             #[cfg(feature = "diagnostics")]
             for old in &meeting {
                 if let Some(p) = s.pieces.get(old) {
-                    made_over(*old, p, s.next_id, object, vtable, system, len, bind);
+                    made_over(*old, p, s.next_id, MadeOver { object, vtable, system, len, bind });
                 }
             }
         }
@@ -1267,7 +1267,7 @@ impl Askers {
                 (key != 0 && n > 0).then(|| (unsafe { &*(key as *const std::panic::Location<'static>) }.to_string(), n))
             })
             .collect();
-        v.sort_by(|x, y| y.1.cmp(&x.1));
+        v.sort_by_key(|x| std::cmp::Reverse(x.1));
         let all = v.iter().map(|a| a.1).sum::<u64>() as f64 / frames;
         let named = v.iter().take(8).map(|(at, n)| format!("{at} {:.1}", *n as f64 / frames)).collect::<Vec<_>>().join(", ");
         (all, named)
@@ -1303,7 +1303,19 @@ static OVER: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 #[cfg(feature = "diagnostics")]
 static OVER_NAMED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-/// Diagnostics: buffer object `object` is made over bytes of the live
+/// The buffer object [`made_over`] is told of, made over a live piece's
+/// bytes: the object, its class (`vtable`), its memory (`system`, `len`)
+/// and its bind.
+#[cfg(feature = "diagnostics")]
+struct MadeOver {
+    object: usize,
+    vtable: usize,
+    system: usize,
+    len: usize,
+    bind: u16,
+}
+
+/// Diagnostics: buffer object `m` is made over bytes of the live
 /// piece `old` at `address`: counted by what the two are, the first 24
 /// named with the title's chain at the second making. A live piece's
 /// object was not ended by the title (`ended`); whether it is still there
@@ -1312,8 +1324,8 @@ static OVER_NAMED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// +0x38 the piece's address. A header that changed is a placed object
 /// whose chunk was used again with no end.
 #[cfg(feature = "diagnostics")]
-#[allow(clippy::too_many_arguments)]
-fn made_over(address: u64, old: &Piece, made: u64, object: usize, vtable: usize, system: usize, len: usize, bind: u16) {
+fn made_over(address: u64, old: &Piece, made: u64, m: MadeOver) {
+    let MadeOver { object, vtable, system, len, bind } = m;
     let word = |at: usize| {
         let mut held = [0u8; 8];
         crate::host::read_title((old.object + at) as *const u8, &mut held).then(|| u64::from_le_bytes(held))

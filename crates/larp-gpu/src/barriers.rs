@@ -1449,8 +1449,10 @@ pub(crate) mod stats {
         EarlierRanged = 5,
         Never = 6,
     }
+    /// A use's place in the code: file and line.
+    type Site = (&'static str, u32);
     /// The uses by their place in the code and [`Moved`].
-    pub(crate) static MOVED: Mutex<Option<HashMap<(&'static str, u32), [u64; 7]>>> = Mutex::new(None);
+    pub(crate) static MOVED: Mutex<Option<HashMap<Site, [u64; 7]>>> = Mutex::new(None);
     /// Those of [`Moved::Other`] and [`Moved::EarlierOther`] by the
     /// title's layout and the host state the use needs.
     pub(crate) static MOVED_OTHER: Mutex<Option<HashMap<(u32, u32), u64>>> = Mutex::new(None);
@@ -1515,7 +1517,7 @@ pub(crate) mod stats {
         {
             let moved = MOVED.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default();
             let other = MOVED_OTHER.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default();
-            let mut sites: Vec<((&'static str, u32), [u64; 7])> = moved.into_iter().collect();
+            let mut sites: Vec<(Site, [u64; 7])> = moved.into_iter().collect();
             sites.sort_by_key(|(_, n)| std::cmp::Reverse(n.iter().sum::<u64>()));
             let mut all = [0u64; 7];
             for (_, n) in &sites {

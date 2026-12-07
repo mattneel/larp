@@ -151,9 +151,12 @@ pub(crate) fn count(c: C) -> u64 {
 type Ranges = HashMap<(usize, usize), (u64, u64, u64, u32)>;
 static RANGES: Mutex<Option<Ranges>> = Mutex::new(None);
 
+/// Per range (start, length): two counts, as each map using it names them.
+type RangeCounts = HashMap<(usize, usize), (u64, u64)>;
+
 /// Per range copied whole because its memory is not watched (start,
 /// length): copies and microseconds.
-static WHOLE: Mutex<Option<HashMap<(usize, usize), (u64, u64)>>> = Mutex::new(None);
+static WHOLE: Mutex<Option<RangeCounts>> = Mutex::new(None);
 
 /// `len` bytes at `src`, memory that is not watched, were copied whole in
 /// `us`.
@@ -173,10 +176,12 @@ static LONGEST: Mutex<(u64, String)> = Mutex::new((0, String::new()));
 /// pipelines): how many, and their microseconds.
 static WAITS_BY_WORK: Mutex<Option<HashMap<String, (u64, u64)>>> = Mutex::new(None);
 
+/// By what ran: how many, their microseconds, and the longest one's.
+type CommandTimes = HashMap<String, (u64, u64, u64)>;
 /// With `LARP_GPU_TIMING`: the commands' time on the card since the last
 /// line by what they ran (a pipeline, or the kind of command): how many,
 /// their microseconds, and the longest one's.
-static COMMANDS_BY_WORK: Mutex<Option<HashMap<String, (u64, u64, u64)>>> = Mutex::new(None);
+static COMMANDS_BY_WORK: Mutex<Option<CommandTimes>> = Mutex::new(None);
 
 /// What the timing run's commands read, as `State::placements` names it.
 /// The last four are the host's own buffers of programs that read title
@@ -309,7 +314,7 @@ pub(crate) fn card_waited(us: u64, what: impl FnOnce() -> String) {
 
 /// Per range compared after a submission (start, length): times, and the
 /// bytes of it written back to the title.
-static COMPARED: Mutex<Option<HashMap<(usize, usize), (u64, u64)>>> = Mutex::new(None);
+static COMPARED: Mutex<Option<RangeCounts>> = Mutex::new(None);
 
 /// `len` bytes at `src` were compared after a submission and `written` of
 /// them put back into title memory.

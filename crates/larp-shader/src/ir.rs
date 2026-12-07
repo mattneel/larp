@@ -259,6 +259,9 @@ pub fn build(code: &[u8], wave64: bool, vgprs: u16) -> Result<Program, ShaderErr
     Ok(rename(blocks, wave64, vgprs))
 }
 
+/// A scalar move [`unspill`] puts in: (wide, destination code, source code).
+type ScalarMove = (bool, u8, u8);
+
 /// Scalar registers the compiler parked in lanes of a VGPR, as scalar moves.
 ///
 /// When it runs out of SGPRs the console compiler saves one in a lane of a
@@ -486,9 +489,9 @@ fn unspill(
     let field = |code: u8| if code < PARKED { u32::from(code) } else { 0 };
     let mov = |wide: bool, dst: u8, src: u8| 0xBE80_0000 | field(dst) << 16 | (3 + u32::from(wide)) << 8 | field(src);
     const NOP: u32 = 0xBF80_0000;
-    let mut edits: Vec<(usize, Option<(bool, u8, u8)>)> = Vec::new();
-    for i in 0..list.len() {
-        let Some((save, reg, code, lane)) = parks[i] else {
+    let mut edits: Vec<(usize, Option<ScalarMove>)> = Vec::new();
+    for (i, &park) in parks.iter().enumerate() {
+        let Some((save, reg, code, lane)) = park else {
             continue;
         };
         let Some(slot) = code_of(reg, lane) else { return Vec::new() };

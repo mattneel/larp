@@ -479,9 +479,12 @@ pub(crate) fn container_bytes() -> Vec<u8> {
     super::blobs::dir().and_then(|dir| std::fs::read(dir.join(SHADERS_FILE)).ok()).unwrap_or_default()
 }
 
+/// A listed shader: its full hash, its container bytes and the shader once created.
+type ListedShader<'a> = (blake3::Hash, &'a [u8], Option<Arc<Shader>>);
+
 /// The listed thread owns this index. Many recipes name the same shader: a
 /// repeat should neither hash its bytes again nor contend with live creations.
-pub(crate) struct ListedShaders<'a>(HashMap<String, (blake3::Hash, &'a [u8], Option<Arc<Shader>>)>);
+pub(crate) struct ListedShaders<'a>(HashMap<String, ListedShader<'a>>);
 
 impl<'a> ListedShaders<'a> {
     pub(crate) fn new(bytes: &'a [u8]) -> Self {

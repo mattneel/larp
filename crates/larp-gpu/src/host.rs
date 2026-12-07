@@ -297,6 +297,11 @@ struct GenSpans {
     spans: Spans,
 }
 
+/// `copy_runs_core`'s per-thread scratch: sorted items (buffer, start, end,
+/// input index), per-input state, cluster spans, per-buffer run spans, span
+/// scratch, and the run-span generation counter.
+type CopyRunsScratch = (Vec<(usize, u64, u64, u32)>, Vec<u8>, Spans, FastMap<usize, GenSpans>, Vec<u64>, u32);
+
 fn copy_runs_core(n: usize, get: impl Fn(usize) -> (usize, u64, u64)) -> Vec<Vec<usize>> {
     if n == 0 {
         return Vec::new();
@@ -305,14 +310,7 @@ fn copy_runs_core(n: usize, get: impl Fn(usize) -> (usize, u64, u64)) -> Vec<Vec
         return vec![vec![0]];
     }
     thread_local! {
-        static COPY_RUNS_SCRATCH: std::cell::RefCell<(
-            Vec<(usize, u64, u64, u32)>,
-            Vec<u8>,
-            Spans,
-            FastMap<usize, GenSpans>,
-            Vec<u64>,
-            u32,
-        )> = std::cell::RefCell::new((
+        static COPY_RUNS_SCRATCH: std::cell::RefCell<CopyRunsScratch> = std::cell::RefCell::new((
             Vec::new(),
             Vec::new(),
             Spans::default(),
@@ -448,8 +446,7 @@ fn copy_runs_core(n: usize, get: impl Fn(usize) -> (usize, u64, u64)) -> Vec<Vec
         }
         let mut cur_gen = *gen_ctr;
         let mut runs: Vec<Vec<usize>> = Vec::new();
-        for i in 0..n {
-            let st = state[i];
+        for (i, &st) in state.iter().enumerate() {
             if st == 0 {
                 continue;
             }
@@ -1157,11 +1154,13 @@ pub(crate) fn retire_release<T: Send + 'static>(bytes: usize, object: T) {
         .push((started, bytes, Box::new(object)));
 }
 
-fn reaper_tx() -> Option<&'static std::sync::mpsc::SyncSender<(usize, Vec<ReleaseEntry>)>> {
-    static TX: OnceLock<Option<std::sync::mpsc::SyncSender<(usize, Vec<ReleaseEntry>)>>> =
-        OnceLock::new();
+/// What `larp-reaper` receives: the batch's counted bytes and its entries.
+type ReaperBatch = (usize, Vec<ReleaseEntry>);
+
+fn reaper_tx() -> Option<&'static std::sync::mpsc::SyncSender<ReaperBatch>> {
+    static TX: OnceLock<Option<std::sync::mpsc::SyncSender<ReaperBatch>>> = OnceLock::new();
     TX.get_or_init(|| {
-        let (tx, rx) = std::sync::mpsc::sync_channel::<(usize, Vec<ReleaseEntry>)>(64);
+        let (tx, rx) = std::sync::mpsc::sync_channel::<ReaperBatch>(64);
         std::thread::Builder::new()
             .name("larp-reaper".into())
             .spawn(move || {
@@ -2336,6 +2335,17 @@ fn enhanced_barriers(device: &ID3D12Device) -> windows::core::Result<()> {
 /// Places of a list's `held_lately`.
 const HELD_LATELY: usize = 8;
 
+/// A title barrier's layout for [`HostList::entries`]: host copy,
+/// subresource range, host layout.
+type BarrierLayout = (std::sync::Arc<crate::resource::HostTexture>, [u32; 6], u32);
+
+/// A [`HostList::card_fills`] fill: the scratch chunk and the offset in it,
+/// the host copy and the offset in its buffer, the bytes.
+type CardFill = (ID3D12Resource, u64, std::sync::Arc<crate::shadow::Shadow>, u64, u64);
+
+/// A [`HostList::card_closed`] range: copy, address, bytes, the other copy.
+type CardClosed = (std::sync::Arc<crate::shadow::Shadow>, usize, usize, std::sync::Arc<crate::shadow::Shadow>);
+
 /// A host command list, recorded from allocators of the threads that open
 /// it (`crate::allocators`).
 pub(crate) struct HostList {
@@ -2365,7 +2375,7 @@ pub(crate) struct HostList {
     /// recorded order: host copy, subresource range, host layout. Applied
     /// to the textures when the list is submitted
     /// ([`HostList::layouts_submitted`]).
-    entries: Mutex<Vec<(std::sync::Arc<crate::resource::HostTexture>, [u32; 6], u32)>>,
+    entries: Mutex<Vec<BarrierLayout>>,
     /// The textures of the layer's own that the list has out of their
     /// resting state now, each with the state it is in
     /// ([`HostList::own_use`]): back there before the list closes.
@@ -2433,7 +2443,7 @@ pub(crate) struct HostList {
     /// With [`fill_late`]: fills of this submission done on the card, in its
     /// prelude: the scratch chunk and the offset in it, the host copy and
     /// the offset in its buffer, the bytes.
-    card_fills: Mutex<Vec<(ID3D12Resource, u64, std::sync::Arc<crate::shadow::Shadow>, u64, u64)>>,
+    card_fills: Mutex<Vec<CardFill>>,
     /// With [`copy_late`]: the ranges of host copies this submission's
     /// card copies write (copy, address, bytes), declared as shaders'
     /// writes are (`Step::GpuWrite`) so that the flight's landing puts
@@ -2443,7 +2453,7 @@ pub(crate) struct HostList {
     /// card copies write from another copy (copy, address, bytes, the
     /// other copy), kept closed until the flight lands ([`Closed`]). Set
     /// anew at each submission of the list.
-    card_closed: Mutex<Vec<(std::sync::Arc<crate::shadow::Shadow>, usize, usize, std::sync::Arc<crate::shadow::Shadow>)>>,
+    card_closed: Mutex<Vec<CardClosed>>,
     /// The list's number ([`fresh_id`]), taken anew at every reset: two
     /// equal ones are the same list with no reset between.
     id: std::sync::atomic::AtomicU64,
@@ -4329,6 +4339,10 @@ mod nvidia_blackwell_tests {
     }
 }
 
+/// A shadow and the ranges [`release`] hands back to it, borrowed unless
+/// ranges from back and closed had to be merged.
+type ReleaseRanges<'a> = (&'a std::sync::Arc<crate::shadow::Shadow>, std::borrow::Cow<'a, [(usize, usize)]>);
+
 /// A landed flight's declared ranges released: each declared range of a
 /// copy once ([`crate::shadow::Shadow::copy_back_done`]), whether its
 /// shaders write it (`back`), its card copies do ([`Closed`]), or both.
@@ -4357,10 +4371,7 @@ mod nvidia_blackwell_tests {
 fn release(flight: &Flight) {
     // Borrow ranges in the common case; allocate only when ranges from
     // back and closed need to be merged for the same shadow.
-    let mut all: Vec<(
-        &std::sync::Arc<crate::shadow::Shadow>,
-        std::borrow::Cow<'_, [(usize, usize)]>,
-    )> = flight
+    let mut all: Vec<ReleaseRanges<'_>> = flight
         .back
         .iter()
         .map(|(shadow, ranges)| {
@@ -4895,18 +4906,18 @@ static READ_FIRST: [std::sync::atomic::AtomicU64; 8] = [const { std::sync::atomi
 /// block.
 #[cfg(feature = "diagnostics")]
 fn read_first(step: &Step, written: &[(usize, usize)], by_copy: &[(usize, usize, usize)]) {
-    let (kind, from, len) = match step {
-        &Step::Fill(_, src, len, _) => {
+    let (kind, from, len) = match *step {
+        Step::Fill(_, src, len, _) => {
             let only = crate::shadow::find(src as u64, len as u64).is_some_and(|c| {
                 let owner = std::sync::Arc::as_ptr(&c) as usize;
                 by_copy.iter().filter(|&&(_, a, b)| a < src + len && src < b).all(|&(o, _, _)| o == owner)
             });
             (if only { 0 } else { 1 }, src, len)
         }
-        &Step::Copy(_, src, len, _) => (2, src, len),
-        &Step::HostRead(src, len, _) => (3, src, len),
-        &Step::Refresh(_, at, len, _) => (4, at, len),
-        &Step::Exact(_, at, len, _) => (4, at, len),
+        Step::Copy(_, src, len, _) => (2, src, len),
+        Step::HostRead(src, len, _) => (3, src, len),
+        Step::Refresh(_, at, len, _) => (4, at, len),
+        Step::Exact(_, at, len, _) => (4, at, len),
         _ => (5, 0, 0),
     };
     READ_FIRST[kind].fetch_add(1, Ordering::Relaxed);
@@ -4970,13 +4981,14 @@ impl ReadSettle {
 /// (copies of windows) that long before they are let go.
 const SWEEP_SETTLE_MS: u64 = 5000;
 
+/// What flights in the air may write ([`IN_AIR`]): the line's `written` and `by_copy`.
+type InAir = (Vec<(usize, usize)>, Vec<(usize, usize, usize)>);
+
 /// What the flights in the air may write ([`Line`]'s `written` and
 /// `by_copy`) as they were last changed, written under the line's lock
 /// ([`in_air_changed`]): the recording threads ask at every constant view,
 /// and do not wait for the line or for each other.
-#[allow(clippy::type_complexity)]
-static IN_AIR: std::sync::RwLock<(Vec<(usize, usize)>, Vec<(usize, usize, usize)>)> =
-    std::sync::RwLock::new((Vec::new(), Vec::new()));
+static IN_AIR: std::sync::RwLock<InAir> = std::sync::RwLock::new((Vec::new(), Vec::new()));
 
 /// The line's `written` and `by_copy` are these now.
 fn in_air_changed(written: &[(usize, usize)], by_copy: &[(usize, usize, usize)]) {
@@ -9774,8 +9786,10 @@ impl Host {
         // (`crate::watch::ask_once`): per copy, the span of its refreshed
         // ranges.
         {
+            /// Per copy, the span of its refreshed ranges; and the ranges.
+            type AskScratch = (FastMap<usize, (usize, usize)>, Vec<(usize, usize)>);
             thread_local! {
-                static ASK_SCRATCH: std::cell::RefCell<(FastMap<usize, (usize, usize)>, Vec<(usize, usize)>)> =
+                static ASK_SCRATCH: std::cell::RefCell<AskScratch> =
                     std::cell::RefCell::new((FastMap::default(), Vec::new()));
             }
             ASK_SCRATCH.with(|cell| {
@@ -10183,7 +10197,7 @@ impl Host {
                         // and nothing said which lists were on the card.
                         #[cfg(feature = "diagnostics")]
                         if WaitForSingleObject(self.event, 5000) == windows::Win32::Foundation::WAIT_TIMEOUT {
-                            let held = if timing() { &runs[i..=i] } else { &runs[..] };
+                            let held = if timing() { &runs[i..=i] } else { runs };
                             tracing::warn!(lists = held.len(), submission = this_submission, "host submission: not finished after 5 s; its lists follow");
                             for (n, run) in held.iter().enumerate() {
                                 let pipelines = run.pipelines.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -10585,6 +10599,13 @@ impl Host {
         }
     }
 }
+
+/// A scratch buffer lent by [`HostList::scratch_view`] and the offset of the bytes in it.
+type ScratchPlace<'a> = (windows::core::InterfaceRef<'a, ID3D12Resource>, u64);
+
+/// A view of scratch bytes ([`HostList::scratch_view`]): the lent buffer they are in, their
+/// offset there, the host GPU address and the CPU pointer.
+type ScratchView<'a> = (windows::core::InterfaceRef<'a, ID3D12Resource>, u64, u64, *mut u8);
 
 impl HostList {
     /// The timestamp heap and its read-back buffer (diagnostics, timing on).
@@ -11621,8 +11642,7 @@ impl HostList {
     /// never while a recording call holds the list: within the caller's
     /// recording call the buffer lives. A caller that keeps it past that
     /// takes a count of its own (`InterfaceRef::to_owned`).
-    #[allow(clippy::type_complexity)]
-    pub(crate) fn scratch_view(&self, len: u64) -> Option<(windows::core::InterfaceRef<'_, ID3D12Resource>, u64, u64, *mut u8)> {
+    pub(crate) fn scratch_view(&self, len: u64) -> Option<ScratchView<'_>> {
         let (place, gpu, data) = self.scratch_at(len, true)?;
         let (buffer, offset) = place?;
         Some((buffer, offset, gpu, data))
@@ -11630,8 +11650,7 @@ impl HostList {
 
     /// [`Self::scratch`]; with `place`, also the buffer, lent as
     /// [`Self::scratch_view`] says, and the offset in it.
-    #[allow(clippy::type_complexity)]
-    fn scratch_at(&self, len: u64, place: bool) -> Option<(Option<(windows::core::InterfaceRef<'_, ID3D12Resource>, u64)>, u64, *mut u8)> {
+    fn scratch_at(&self, len: u64, place: bool) -> Option<(Option<ScratchPlace<'_>>, u64, *mut u8)> {
         // SAFETY: a buffer the list holds until its reset or release, which
         // a recording call that borrows the list does not see happen
         // ([`Self::scratch_view`]).
@@ -12735,8 +12754,8 @@ fn wait_long(event: HANDLE, what: &str) {
         if unsafe { WaitForSingleObject(event, 1000) } != windows::Win32::Foundation::WAIT_TIMEOUT {
             return;
         }
-        // SAFETY: a plain query.
         if let Some(host) = host()
+            // SAFETY: a plain query.
             && unsafe { host.device.GetDeviceRemovedReason() }.is_err()
         {
             fail(format_args!("host GPU device removed while {what} waited for the card"));

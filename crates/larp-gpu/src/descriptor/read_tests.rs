@@ -8,9 +8,12 @@ enum Step {
     Copied,
 }
 
+/// Where the instrumented reader sends each step, with the sender that resumes it.
+type StepSender = Sender<(Step, Sender<()>)>;
+
 thread_local! {
     static SPINS: Cell<u32> = const { Cell::new(0) };
-    static STEPS: RefCell<Option<Sender<(Step, Sender<()>)>>> = const { RefCell::new(None) };
+    static STEPS: RefCell<Option<StepSender>> = const { RefCell::new(None) };
 }
 
 // Only the instrumented reader pauses. Dropping the reply lets it continue.

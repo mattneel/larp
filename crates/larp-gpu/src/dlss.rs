@@ -1079,6 +1079,9 @@ impl Drop for Feature {
     }
 }
 
+/// A feature as asked for: render and output size, auto exposure.
+type FeatureRequest = ([u32; 2], [u32; 2], bool);
+
 /// A context the title made.
 struct Context {
     flags: u32,
@@ -1090,7 +1093,7 @@ struct Context {
     /// What the last feature that could not be made was asked for (render
     /// and output size, auto exposure): not tried again as long as the
     /// title asks the same.
-    refused: Mutex<Option<([u32; 2], [u32; 2], bool)>>,
+    refused: Mutex<Option<FeatureRequest>>,
     /// Made for FSR: the runtime's side ([`crate::fsr`]); none, for DLSS.
     fsr: Option<crate::fsr::Context>,
 }

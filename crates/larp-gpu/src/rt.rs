@@ -948,10 +948,13 @@ fn map_read() -> std::sync::RwLockReadGuard<'static, Option<BTreeMap<u64, Struct
 /// table again only after one.
 static BOTTOMS: AtomicU64 = AtomicU64::new(1);
 
+/// What the instance pass reads of a bottom level ([`bottom`]): its card address, buffer and
+/// range of a slab, and the chunks of its span.
+type Bottom = (u64, usize, usize, Option<(u64, u32, u32)>);
+
 /// What the instance pass reads of a bottom level, with the chunks of its span (what a top
 /// level built over it holds of its memory); `None` for a top level.
-#[allow(clippy::type_complexity)]
-fn bottom(s: &Structure) -> Option<(u64, usize, usize, Option<(u64, u32, u32)>)> {
+fn bottom(s: &Structure) -> Option<Bottom> {
     use windows::core::Interface;
     (!s.top).then(|| {
         (
@@ -983,12 +986,16 @@ fn gone(m: &mut BTreeMap<u64, Structure>, at: u64) -> Option<Structure> {
     old
 }
 
+/// What [`live_parts`] returns: the table, the offsets, the buffers, and the
+/// present leases, spans and ranges.
+type LiveParts<B, L, S, R> = (Vec<u64>, Vec<u32>, Vec<B>, Vec<L>, Vec<S>, Vec<R>);
+
 /// Appends bottom-level entries and their optional holds. The table and offsets have one
 /// item per bottom level; the hold lists and ranges contain only present values.
 fn live_parts<'a, I, B, L, S, R>(
     items: I,
     count: usize,
-) -> (Vec<u64>, Vec<u32>, Vec<B>, Vec<L>, Vec<S>, Vec<R>)
+) -> LiveParts<B, L, S, R>
 where
     I: IntoIterator<
         Item = (
@@ -1595,13 +1602,16 @@ pub(crate) fn freed(at: u64) -> bool {
     true
 }
 
+/// A title structure's block ([`range_at`]): its buffer, the size of the range the title gave
+/// it, and the block's reserved buffer with the structure's offset in it.
+type BlockRange = (ID3D12Resource, u64, Option<(Arc<Sparse>, u64)>);
+
 /// The block a structure the title allocated at `dest` lies in, and the size of the range the
 /// title gave it: the arena's size entry for an address in the arena's block (0 for one it did
 /// not hand out), the block's size for a block's own address, else 0; with the block's
 /// reserved buffer and `dest`'s offset in it. `None`: in no block of ours. Calls the arena's
 /// entries, which take a lock of the title's: with no lock of the layer held.
-#[allow(clippy::type_complexity)]
-fn range_at(dest: u64) -> Option<(ID3D12Resource, u64, Option<(Arc<Sparse>, u64)>)> {
+fn range_at(dest: u64) -> Option<BlockRange> {
     let in_arena = crate::bvh::in_arena(dest);
     let handed = if in_arena { crate::bvh::handed_out(dest) } else { 0 };
     let mut b = blocks();
@@ -2725,25 +2735,26 @@ pub(crate) fn prebuild(inputs: u64, stream: u64) -> Option<[u64; 3]> {
     }
 }
 
+/// A packed index buffer to decode ([`geometry`]): (host address and bias, triangles, corner
+/// swap).
+type IndexDecode = ((u64, u64), u32, bool);
+
+/// Quantised positions to decode ([`geometry`]): (host address and bias of the header, stride).
+type PositionDecode = ((u64, u64), u32);
+
+/// A geometry's transform ([`geometry`]): its title address and the 48 bytes there now.
+type TitleTransform = (u64, [u32; 12]);
+
+/// A geometry in host form, as [`geometry`] makes it.
+type HostGeometry =
+    (D3D12_RAYTRACING_GEOMETRY_DESC, Option<IndexDecode>, Option<PositionDecode>, Option<TitleTransform>, Seen);
+
 /// A geometry description (56 bytes) at `g` in host form ([`describe`], with the build's
 /// addresses), the packed index buffer to decode for it: (host address and bias, triangles,
 /// corner swap), the quantised positions to decode for it: (host address and bias of the
 /// header, stride), its transform (title address, the 48 bytes there now; the description's
 /// `Transform3x4` is set by [`place_transforms`]), and its title side.
-#[allow(clippy::type_complexity)]
-fn geometry(
-    g: u64,
-    copies: &mut Vec<(Arc<crate::shadow::Shadow>, u64, u64)>,
-) -> Result<
-    (
-        D3D12_RAYTRACING_GEOMETRY_DESC,
-        Option<((u64, u64), u32, bool)>,
-        Option<((u64, u64), u32)>,
-        Option<(u64, [u32; 12])>,
-        Seen,
-    ),
-    Refusal,
-> {
+fn geometry(g: u64, copies: &mut Vec<(Arc<crate::shadow::Shadow>, u64, u64)>) -> Result<HostGeometry, Refusal> {
     let Described { mut desc, index_format, vertex_format, transform, indices, vertices, ib, vb, stride, swap } =
         describe(g, 0)?;
     let comp = component(vertex_format).ok_or(Refusal::VertexFormat)?;
@@ -2946,6 +2957,13 @@ fn record(list: usize, jobs: Vec<Job>, rehydrate: bool) {
     }
 }
 
+/// A top level's instance array written by [`record_jobs`]: (job, array,
+/// holds, the copies' ranges).
+type InstanceTable = (usize, ID3D12Resource, Arc<Holds>, Arc<Vec<Arc<Range>>>);
+
+/// A top level built by [`record_jobs`]: (dest, buffer, address, span, holds).
+type BuiltTop = (u64, ID3D12Resource, u64, Option<Arc<Span>>, Option<Arc<Holds>>);
+
 /// [`record`] on the host list `l`; whether a pass of ours ran.
 fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool) -> bool {
     let _zone = larp_tracy::zone!("ray tracing: host structure builds recorded");
@@ -3022,7 +3040,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     }
     // Top levels: the instances with host addresses, and each instance's copy in the top
     // level's instance array.
-    let mut tables: Vec<(usize, ID3D12Resource, Arc<Holds>, Arc<Vec<Arc<Range>>>)> = Vec::new();
+    let mut tables: Vec<InstanceTable> = Vec::new();
     for (k, job) in jobs.iter_mut().enumerate() {
         // (an empty top level has its array too: a list recorded while it was empty binds it, and
         // may run after a build with instances)
@@ -3108,8 +3126,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     let mut slots = 0u32;
     // The top levels built (dest, buffer, address, span, holds): the heap slots that show them
     // ([`shown_built`]), once the builds are recorded.
-    #[allow(clippy::type_complexity)]
-    let mut tops: Vec<(u64, ID3D12Resource, u64, Option<Arc<Span>>, Option<Arc<Holds>>)> = Vec::new();
+    let mut tops: Vec<BuiltTop> = Vec::new();
     {
         for (k, job) in jobs.iter_mut().enumerate() {
             let instances = tables.iter().find(|t| t.0 == k);
@@ -4078,7 +4095,9 @@ static ENDED: Mutex<Option<HashMap<u64, ()>>> = Mutex::new(None);
 /// whole report interval back: about 65 frames in one run (a report every 5 s at 13 frames a
 /// second), one build of a top level a frame.
 #[cfg(feature = "diagnostics")]
-static TOPS: Mutex<Option<HashMap<u64, std::collections::VecDeque<Arc<Vec<[u32; 16]>>>>>> = Mutex::new(None);
+type Builds = std::collections::VecDeque<Arc<Vec<[u32; 16]>>>;
+#[cfg(feature = "diagnostics")]
+static TOPS: Mutex<Option<HashMap<u64, Builds>>> = Mutex::new(None);
 #[cfg(feature = "diagnostics")]
 const KEPT_BUILDS: usize = 192;
 /// The top level last bound to each (program, structure view).
@@ -4378,7 +4397,7 @@ fn find(bound: Option<u64>, index: u32, id: u32) -> Option<Found> {
             Some(Found {
                 top,
                 back,
-                with_id: builds.iter().filter(|b| at(*b).is_some()).count(),
+                with_id: builds.iter().filter(|b| at(b).is_some()).count(),
                 alike: builds.iter().filter_map(at).all(|other| other == d),
                 kept: builds.len(),
                 index,

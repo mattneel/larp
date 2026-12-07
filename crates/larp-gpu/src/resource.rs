@@ -2409,19 +2409,20 @@ fn resource<'a>(this: This) -> &'a Resource {
     unsafe { &*this.cast::<Resource>() }
 }
 
-// The creation methods' own arguments, passed on.
-#[allow(clippy::too_many_arguments)]
-fn hand_out_resource(
+/// A resource [`hand_out_resource`] makes: the creation method's own
+/// arguments, passed on.
+struct ResourceHandout<'a> {
     desc: ResourceDesc,
     heap: HeapProperties,
     heap_flags: u32,
     backing: Backing,
     state: u32,
     clear: *const c_void,
-    casts: &[u32],
-    iid: *const Iid,
-    out: *mut This,
-) -> HRESULT {
+    casts: &'a [u32],
+}
+
+fn hand_out_resource(r: ResourceHandout<'_>, iid: *const Iid, out: *mut This) -> HRESULT {
+    let ResourceHandout { desc, heap, heap_flags, backing, state, clear, casts } = r;
     let resource = new_resource(desc, heap, heap_flags, backing, state, clear, casts);
     // The host copy waits for the texture's first use ([`Hosted`]).
     if desc.dimension != BUFFER {
@@ -2573,22 +2574,27 @@ pub(crate) extern "system" fn create_committed(
     iid: *const Iid,
     out: *mut This,
 ) -> HRESULT {
-    committed(heap, heap_flags, desc, crate::barriers::state_layout(state), clear, &[], iid, out)
+    committed(
+        Committed { heap, heap_flags, desc, layout: crate::barriers::state_layout(state), clear, casts: &[] },
+        iid,
+        out,
+    )
 }
 
-/// [`create_committed`] with the title's castable formats (`casts`), a
-/// texture in `layout` (a `D3D12_BARRIER_LAYOUT`).
-#[allow(clippy::too_many_arguments)] // the method's own arguments
-fn committed(
+/// A committed resource [`committed`] makes: the method's own arguments.
+struct Committed<'a> {
     heap: *const HeapProperties,
     heap_flags: u32,
     desc: *const ResourceDesc,
     layout: u32,
     clear: *const c_void,
-    casts: &[u32],
-    iid: *const Iid,
-    out: *mut This,
-) -> HRESULT {
+    casts: &'a [u32],
+}
+
+/// [`create_committed`] with the title's castable formats (`casts`), a
+/// texture in `layout` (a `D3D12_BARRIER_LAYOUT`).
+fn committed(c: Committed<'_>, iid: *const Iid, out: *mut This) -> HRESULT {
+    let Committed { heap, heap_flags, desc, layout, clear, casts } = c;
     // SAFETY: the title passes both descriptions (null is tolerated).
     let (Some(&heap), Some(&desc)) = (unsafe { (heap.as_ref(), desc.as_ref()) }) else {
         return E_INVALIDARG;
@@ -2608,13 +2614,7 @@ fn committed(
         Err(hr) => return hr,
     };
     let made = hand_out_resource(
-        desc,
-        heap,
-        heap_flags,
-        Backing::Committed(memory),
-        layout,
-        clear,
-        casts,
+        ResourceHandout { desc, heap, heap_flags, backing: Backing::Committed(memory), state: layout, clear, casts },
         iid,
         out,
     );
@@ -2633,7 +2633,7 @@ fn committed(
 /// copy starts in the common state, as layouts are not tracked. The
 /// castable formats are kept for the host copy (`crate::formatviews`;
 /// the title's calls read pass none: counted, the first said).
-#[allow(clippy::too_many_arguments)] // the method's own arguments
+#[allow(clippy::too_many_arguments)] // the device method's signature, fixed by the title's ABI
 pub(crate) extern "system" fn create_committed3(
     _: This,
     heap: *const HeapProperties,
@@ -2662,7 +2662,7 @@ pub(crate) extern "system" fn create_committed3(
             tracing::debug!(?desc, ?casts, "format views: the title made a committed resource with a castable list (said once; counted)");
         });
     }
-    committed(heap, heap_flags, desc, layout, clear, casts, iid, out)
+    committed(Committed { heap, heap_flags, desc, layout, clear, casts }, iid, out)
 }
 
 /// Device method 0x428, one of the `ID3D12Device9` to `ID3D12Device11`
@@ -2714,13 +2714,15 @@ pub(crate) extern "system" fn create_at_address(
         visible_nodes: 1,
     };
     let made = hand_out_resource(
-        desc,
-        DEFAULT,
-        0,
-        Backing::Address(address as *mut u8),
-        layout,
-        clear,
-        &[],
+        ResourceHandout {
+            desc,
+            heap: DEFAULT,
+            heap_flags: 0,
+            backing: Backing::Address(address as *mut u8),
+            state: layout,
+            clear,
+            casts: &[],
+        },
         iid,
         out,
     );
@@ -3296,13 +3298,15 @@ pub(crate) extern "system" fn create_placed(
     object::add_ref(heap);
     let backing = Backing::Placed { heap, offset };
     let made = hand_out_resource(
-        desc,
-        h.desc.properties,
-        h.desc.flags,
-        backing,
-        crate::barriers::state_layout(state),
-        clear,
-        &[],
+        ResourceHandout {
+            desc,
+            heap: h.desc.properties,
+            heap_flags: h.desc.flags,
+            backing,
+            state: crate::barriers::state_layout(state),
+            clear,
+            casts: &[],
+        },
         iid,
         out,
     );

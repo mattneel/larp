@@ -1076,14 +1076,34 @@ pub fn landed(into: Destination, ok: bool) {
     let (id, d, shape, new, origin) = match work {
         Work::Check(check, image) => {
             let image = shifted_image(image);
-            let d = detile(&check.shape, &check.hosted, check.new, b.offset, bytes, false, image.as_ref(), DETILED_BYTES, true);
+            let d = detile(Detile {
+                shape: &check.shape,
+                hosted: &check.hosted,
+                new: check.new,
+                offset: b.offset,
+                bytes,
+                cpu: false,
+                image: image.as_ref(),
+                count: DETILED_BYTES,
+                hashes: true,
+            });
             // (Its upload is not queued: the found texture stays as it is.)
             compare(&check, handle, &d.hashes);
             return;
         }
         Work::Change { id, shape, hosted, new, cpu, image, origin } => {
             let image = shifted_image(image);
-            let d = detile(&shape, &hosted, new, b.offset, bytes, cpu, image.as_ref(), DETILED_BYTES, kept_check());
+            let d = detile(Detile {
+                shape: &shape,
+                hosted: &hosted,
+                new,
+                offset: b.offset,
+                bytes,
+                cpu,
+                image: image.as_ref(),
+                count: DETILED_BYTES,
+                hashes: kept_check(),
+            });
             (id, d, shape, new, origin)
         }
     };
@@ -1250,6 +1270,19 @@ fn relocated(
     r
 }
 
+/// What [`detile`] detiles: the read's range, its bytes and how to count them.
+struct Detile<'a> {
+    shape: &'a Shape,
+    hosted: &'a Arc<Hosted>,
+    new: (u32, u32),
+    offset: u64,
+    bytes: &'a [u8],
+    cpu: bool,
+    image: Option<&'a (larp_formats::texture::Layout, u32)>,
+    count: usize,
+    hashes: bool,
+}
+
 /// Detiles the levels of `new` whose bytes lie whole in a buffer holding the
 /// range's image from `offset` (`bytes`) into upload memory, as uploads into
 /// `hosted`, of `shape`. A buffer that holds the whole image is detiled by
@@ -1262,18 +1295,8 @@ fn relocated(
 /// level 0 is, where that is not the texture's own ([`Range::shifted`]).
 /// The bytes detiled are counted in `count`. With `hashes`, each piece
 /// detiled is hashed ([`Detiled::hashes`]).
-#[allow(clippy::too_many_arguments)]
-fn detile(
-    shape: &Shape,
-    hosted: &Arc<Hosted>,
-    new: (u32, u32),
-    offset: u64,
-    bytes: &[u8],
-    cpu: bool,
-    image: Option<&(larp_formats::texture::Layout, u32)>,
-    count: usize,
-    hashes: bool,
-) -> Detiled {
+fn detile(a: Detile<'_>) -> Detiled {
+    let Detile { shape, hosted, new, offset, bytes, cpu, image, count, hashes } = a;
     let _zone = larp_tracy::zone!("mips: detile a read");
     let mut d = Detiled {
         upload: None,
@@ -1958,7 +1981,17 @@ pub fn hand_out_loaded(l: &Loaded) -> u64 {
     match (&shape, &hosted) {
         (Some(shape), Some(hosted)) if !bytes.is_empty() => {
             let mips = shape.layout().desc.mips;
-            let d = detile(shape, hosted, (0, mips), 0, bytes, false, None, LOADED_BYTES, false);
+            let d = detile(Detile {
+                shape,
+                hosted,
+                new: (0, mips),
+                offset: 0,
+                bytes,
+                cpu: false,
+                image: None,
+                count: LOADED_BYTES,
+                hashes: false,
+            });
             let layout = shape.layout();
             let slices = if layout.desc.dimension == larp_formats::texture::Dimension::Tex3d { 1 } else { layout.slices };
             let missing = (mips * slices) as usize - d.done.len().min((mips * slices) as usize);

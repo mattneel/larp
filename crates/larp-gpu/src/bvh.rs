@@ -65,9 +65,9 @@ pub(crate) fn packed_indices(ib: u64) -> u64 {
     let mut furthest = 0u64;
     let mut records = vec![0u8; (blocks.min(4096) * 16) as usize];
     if !records.is_empty() && crate::host::read_into((ib + 12) as *const u8, &mut records) {
-        for r in records.chunks_exact(16) {
-            let x = u32::from_le_bytes([r[0], r[1], r[2], r[3]]);
-            let y = u32::from_le_bytes([r[4], r[5], r[6], r[7]]);
+        for &[x0, x1, x2, x3, y0, y1, y2, y3, ..] in records.as_chunks::<16>().0 {
+            let x = u32::from_le_bytes([x0, x1, x2, x3]);
+            let y = u32::from_le_bytes([y0, y1, y2, y3]);
             furthest = furthest.max(u64::from(((x << 2) & 0x1_0000) | (y & 0xFFFF)));
         }
     } else {

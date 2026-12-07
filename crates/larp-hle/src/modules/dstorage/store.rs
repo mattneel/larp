@@ -306,7 +306,7 @@ fn load(store: &Store, dir: &Path) -> std::io::Result<Files> {
         let take = remaining.min(INDEX_CHUNK_RECORDS);
         let bytes = take * INDEX_RECORD;
         read_all_at(&index, &mut chunk[..bytes], at)?;
-        for record in chunk[..bytes].chunks_exact(INDEX_RECORD) {
+        for record in chunk[..bytes].as_chunks::<INDEX_RECORD>().0 {
             let word = |off: usize| u32::from_le_bytes(record[off..off + 4].try_into().unwrap_or_default());
             let own = word(INDEX_RECORD - 4);
             let loc = Loc {
@@ -514,8 +514,8 @@ struct Key([u8; KEY]);
 impl Hash for Key {
     #[inline]
     fn hash<H: Hasher>(&self, state: &mut H) {
-        for chunk in self.0.chunks_exact(8) {
-            state.write_u64(u64::from_le_bytes(chunk.try_into().unwrap_or_default()));
+        for &chunk in self.0.as_chunks::<8>().0 {
+            state.write_u64(u64::from_le_bytes(chunk));
         }
     }
 }

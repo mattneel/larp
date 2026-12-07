@@ -750,17 +750,22 @@ pub fn try_unlock_loaded_providers() {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn effective_max_generated_with(
-    native_most: u32,
-    arch: Arch,
-    enabled: bool,
-    external: bool,
-    gate_patched: bool,
-    gate_missing: bool,
-    gate_rejected: bool,
-    gate_max: u32,
-) -> u32 {
+/// The inputs of [`effective_max_generated_with`]: the native limit, the
+/// architecture, the unlocker's switches and the Ada gate's state.
+#[derive(Clone, Copy)]
+pub(crate) struct MaxGenerated {
+    pub(crate) native_most: u32,
+    pub(crate) arch: Arch,
+    pub(crate) enabled: bool,
+    pub(crate) external: bool,
+    pub(crate) gate_patched: bool,
+    pub(crate) gate_missing: bool,
+    pub(crate) gate_rejected: bool,
+    pub(crate) gate_max: u32,
+}
+
+pub(crate) fn effective_max_generated_with(m: MaxGenerated) -> u32 {
+    let MaxGenerated { native_most, arch, enabled, external, gate_patched, gate_missing, gate_rejected, gate_max } = m;
     if !enabled && !external {
         return native_most.clamp(1, 5);
     }
@@ -789,16 +794,16 @@ pub(crate) fn effective_max_generated_with(
 
 /// Effective maximum generated frames per title frame (`1` = 2x, `5` = 6x).
 pub fn effective_max_generated(native_most: u32) -> u32 {
-    effective_max_generated_with(
+    effective_max_generated_with(MaxGenerated {
         native_most,
-        arch(),
-        enabled(),
-        external_loaded(),
-        GATE_PATCHED.load(Ordering::Acquire),
-        GATE_MISSING.load(Ordering::Acquire),
-        GATE_REJECTED.load(Ordering::Acquire),
-        GATE_MAX_GENERATED.load(Ordering::Acquire),
-    )
+        arch: arch(),
+        enabled: enabled(),
+        external: external_loaded(),
+        gate_patched: GATE_PATCHED.load(Ordering::Acquire),
+        gate_missing: GATE_MISSING.load(Ordering::Acquire),
+        gate_rejected: GATE_REJECTED.load(Ordering::Acquire),
+        gate_max: GATE_MAX_GENERATED.load(Ordering::Acquire),
+    })
 }
 
 pub(crate) fn status_note_with(
@@ -1100,32 +1105,53 @@ mod tests {
 
     #[test]
     fn effective_max_generated_policy_states() {
+        // Native limit on the given architecture, everything off, gate max 5.
+        fn mg(native_most: u32, arch: Arch) -> MaxGenerated {
+            MaxGenerated {
+                native_most,
+                arch,
+                enabled: false,
+                external: false,
+                gate_patched: false,
+                gate_missing: false,
+                gate_rejected: false,
+                gate_max: 5,
+            }
+        }
+        let on = |native_most, arch| MaxGenerated { enabled: true, ..mg(native_most, arch) };
+
         // Off: preserves native limit up to 6x (5 generated), including Blackwell native 6x
-        assert_eq!(effective_max_generated_with(0, Arch::Blackwell, false, false, false, false, false, 5), 1);
-        assert_eq!(effective_max_generated_with(1, Arch::Ada, false, false, false, false, false, 5), 1);
-        assert_eq!(effective_max_generated_with(3, Arch::Blackwell, false, false, false, false, false, 5), 3);
-        assert_eq!(effective_max_generated_with(5, Arch::Blackwell, false, false, false, false, false, 5), 5);
+        assert_eq!(effective_max_generated_with(mg(0, Arch::Blackwell)), 1);
+        assert_eq!(effective_max_generated_with(mg(1, Arch::Ada)), 1);
+        assert_eq!(effective_max_generated_with(mg(3, Arch::Blackwell)), 3);
+        assert_eq!(effective_max_generated_with(mg(5, Arch::Blackwell)), 5);
 
         // Blackwell enabled: respects native driver/DLL limit (4x DLL -> 3, 6x DLL -> 5)
-        assert_eq!(effective_max_generated_with(1, Arch::Blackwell, true, false, false, false, false, 5), 1);
-        assert_eq!(effective_max_generated_with(3, Arch::Blackwell, true, false, false, false, false, 5), 3);
-        assert_eq!(effective_max_generated_with(5, Arch::Blackwell, true, false, false, false, false, 5), 5);
+        assert_eq!(effective_max_generated_with(on(1, Arch::Blackwell)), 1);
+        assert_eq!(effective_max_generated_with(on(3, Arch::Blackwell)), 3);
+        assert_eq!(effective_max_generated_with(on(5, Arch::Blackwell)), 5);
 
         // Ada enabled: gate patched -> discovered gate_max (3 or 5); missing/rejected -> safe hold at 1 (2x)
-        assert_eq!(effective_max_generated_with(1, Arch::Ada, true, false, true, false, false, 5), 5);
-        assert_eq!(effective_max_generated_with(1, Arch::Ada, true, false, true, false, false, 3), 3);
-        assert_eq!(effective_max_generated_with(3, Arch::Ada, true, false, false, true, false, 5), 1);
-        assert_eq!(effective_max_generated_with(3, Arch::Ada, true, false, false, false, true, 5), 1);
-        assert_eq!(effective_max_generated_with(1, Arch::Ada, true, false, false, false, false, 5), 1);
-        assert_eq!(effective_max_generated_with(3, Arch::Ada, true, false, false, false, false, 5), 3);
+        assert_eq!(effective_max_generated_with(MaxGenerated { gate_patched: true, ..on(1, Arch::Ada) }), 5);
+        assert_eq!(effective_max_generated_with(MaxGenerated { gate_patched: true, gate_max: 3, ..on(1, Arch::Ada) }), 3);
+        assert_eq!(effective_max_generated_with(MaxGenerated { gate_missing: true, ..on(3, Arch::Ada) }), 1);
+        assert_eq!(effective_max_generated_with(MaxGenerated { gate_rejected: true, ..on(3, Arch::Ada) }), 1);
+        assert_eq!(effective_max_generated_with(on(1, Arch::Ada)), 1);
+        assert_eq!(effective_max_generated_with(on(3, Arch::Ada)), 3);
 
         // External DLL loaded (Ampere/Turing, Ada even if missing/rejected gate, Other) -> 5 (6x)
-        assert_eq!(effective_max_generated_with(1, Arch::AmpereTuring, true, true, false, false, false, 5), 5);
-        assert_eq!(effective_max_generated_with(1, Arch::AmpereTuring, false, true, false, false, false, 5), 5);
-        assert_eq!(effective_max_generated_with(1, Arch::Ada, true, true, false, true, false, 5), 5);
-        assert_eq!(effective_max_generated_with(1, Arch::Ada, true, true, false, false, true, 5), 5);
-        assert_eq!(effective_max_generated_with(1, Arch::AmpereTuring, true, false, false, false, false, 5), 1);
-        assert_eq!(effective_max_generated_with(5, Arch::AmpereTuring, true, false, false, false, false, 5), 5);
+        assert_eq!(effective_max_generated_with(MaxGenerated { external: true, ..on(1, Arch::AmpereTuring) }), 5);
+        assert_eq!(effective_max_generated_with(MaxGenerated { external: true, ..mg(1, Arch::AmpereTuring) }), 5);
+        assert_eq!(
+            effective_max_generated_with(MaxGenerated { external: true, gate_missing: true, ..on(1, Arch::Ada) }),
+            5
+        );
+        assert_eq!(
+            effective_max_generated_with(MaxGenerated { external: true, gate_rejected: true, ..on(1, Arch::Ada) }),
+            5
+        );
+        assert_eq!(effective_max_generated_with(on(1, Arch::AmpereTuring)), 1);
+        assert_eq!(effective_max_generated_with(on(5, Arch::AmpereTuring)), 5);
     }
 
     #[test]

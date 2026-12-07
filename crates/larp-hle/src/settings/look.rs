@@ -71,9 +71,15 @@ struct Tab {
     sections: Vec<Section>,
 }
 
+/// A [`LAYOUT`] section: its title and the keys placed in it.
+type LayoutSection = (&'static str, &'static [&'static str]);
+
+/// A [`LAYOUT`] tab: its name and its sections.
+type LayoutTab = (&'static str, &'static [LayoutSection]);
+
 /// The tested options' places: tab, then its sections and their keys. A
 /// key that is not an option is passed over; `*style` is the menu's style.
-const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
+const LAYOUT: &[LayoutTab] = &[
     (
         "look.tab.display",
         &[
@@ -1041,7 +1047,6 @@ unsafe extern "system" {
     ) -> *mut c_void;
     fn SelectObject(hdc: *mut c_void, object: *mut c_void) -> *mut c_void;
     fn DeleteObject(object: *mut c_void) -> i32;
-    #[allow(clippy::too_many_arguments)]
     fn CreateFontW(
         height: i32,
         width: i32,
@@ -1314,7 +1319,7 @@ impl Canvas {
 
     /// The picture as RGBA: GDI's letters (alpha left at 0) made solid.
     fn finish(mut self) -> Vec<[u8; 4]> {
-        self.px().chunks_exact(4).map(|p| [p[2], p[1], p[0], if p[3] == 0 { 255 } else { p[3] }]).collect()
+        self.px().as_chunks::<4>().0.iter().map(|&[b, g, r, a]| [r, g, b, if a == 0 { 255 } else { a }]).collect()
     }
 }
 
@@ -1366,22 +1371,25 @@ impl Geo {
     }
 }
 
-/// A row's control at the right of the list, its middle at `mid`.
-#[allow(clippy::too_many_arguments)]
-fn draw_control(
-    c: &mut Canvas,
-    geo: Geo,
+/// A row's control at the right of the list, as [`draw_control`] draws it.
+struct ControlDraw<'a> {
     control: Control,
-    value: &str,
-    values: &[String],
+    value: &'a str,
+    values: &'a [String],
+    /// The row's middle.
     mid: f32,
     arrow_right: f32,
     picked: bool,
     dim: bool,
     font: Font,
+    /// Where the row's label ends.
     label_end: f32,
-    yes_no: (&str, &str),
-) {
+    yes_no: (&'a str, &'a str),
+}
+
+/// A row's control at the right of the list, its middle at `mid`.
+fn draw_control(c: &mut Canvas, geo: Geo, d: ControlDraw) {
+    let ControlDraw { control, value, values, mid, arrow_right, picked, dim, font, label_end, yes_no } = d;
     let ink = if picked { INK } else if dim { DIM } else { WHITE };
     let chevron_h = geo.s(17.0);
     match control {
@@ -1417,9 +1425,20 @@ fn draw_control(
     }
 }
 
-/// A button's word and its key at the foot, ending at `right`. Where it begins.
-#[allow(clippy::too_many_arguments)]
-fn foot_button(c: &mut Canvas, geo: Geo, right: f32, mid: f32, word: &str, key: char, pad: bool, px: u32) -> f32 {
+/// A button's word and its key at the foot, ending at `right`, its middle at `mid`.
+struct FootButton<'a> {
+    right: f32,
+    mid: f32,
+    word: &'a str,
+    key: char,
+    pad: bool,
+    /// The word's font size.
+    px: u32,
+}
+
+/// Draws a [`FootButton`]. Where it begins.
+fn foot_button(c: &mut Canvas, geo: Geo, b: FootButton) -> f32 {
+    let FootButton { right, mid, word, key, pad, px } = b;
     let r = geo.s(17.0) * geo.text;
     let gap = geo.s(14.0) * geo.text;
     let key_font = (HEAD_FACE, geo.px(19.0), 400);
@@ -1638,7 +1657,19 @@ fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
                 let label = c.fitted(label, label_font, geo.s(520.0));
                 c.text(geo.x(lx0 + 16.0), mid, &label, label_font, ink);
                 let label_end = geo.x(lx0 + 16.0) + c.width(&label, label_font);
-                draw_control(&mut c, geo, *control, value, values, mid, arrow_right, picked, *dim, label_font, label_end, yes_no);
+                let row = ControlDraw {
+                    control: *control,
+                    value,
+                    values,
+                    mid,
+                    arrow_right,
+                    picked,
+                    dim: *dim,
+                    font: label_font,
+                    label_end,
+                    yes_no,
+                };
+                draw_control(&mut c, geo, row);
             }
         }
     }
@@ -1711,7 +1742,7 @@ fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
     let foot_px = geo.px(30.0);
     let mut right = geo.x(1884.0);
     for (word, key) in v.words.buttons.iter().rev() {
-        right = foot_button(&mut c, geo, right, foot_mid, word, *key, v.pad, foot_px);
+        right = foot_button(&mut c, geo, FootButton { right, mid: foot_mid, word, key: *key, pad: v.pad, px: foot_px });
         right -= geo.s(36.0);
     }
     if let Some(note) = &v.foot_note {
@@ -1739,9 +1770,9 @@ fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
             ty += 39.0;
         }
         let mut right = geo.x(1884.0);
-        right = foot_button(&mut c, geo, right, foot_mid, &v.words.no, 'B', v.pad, foot_px);
+        right = foot_button(&mut c, geo, FootButton { right, mid: foot_mid, word: &v.words.no, key: 'B', pad: v.pad, px: foot_px });
         right -= geo.s(36.0);
-        foot_button(&mut c, geo, right, foot_mid, &v.words.yes, 'A', v.pad, foot_px);
+        foot_button(&mut c, geo, FootButton { right, mid: foot_mid, word: &v.words.yes, key: 'A', pad: v.pad, px: foot_px });
     }
     Some((w, h, c.finish()))
 }

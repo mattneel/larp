@@ -192,7 +192,7 @@ fn shade(px: &mut [u8], w: u32, strength: impl Fn(usize) -> f32) {
             continue;
         }
         let fy = y as f32 / rows.max(2).saturating_sub(1) as f32;
-        for (x, p) in row.chunks_exact_mut(4).enumerate() {
+        for (x, p) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let fx = x as f32 / w.max(2).saturating_sub(1) as f32;
             let a = f32::from(p[3]) / 255.0;
             let under = s * (1.0 - a);
@@ -209,15 +209,16 @@ fn shade(px: &mut [u8], w: u32, strength: impl Fn(usize) -> f32) {
 
 /// Premultiplied RGBA bytes as straight-alpha pixels.
 fn straight(px: &[u8]) -> Vec<[u8; 4]> {
-    px.chunks_exact(4)
-        .map(|p| {
-            let a = p[3];
+    px.as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&[r, g, b, a]| {
             if a == 0 {
                 [0, 0, 0, 0]
             } else {
                 let un =
                     |c: u8| ((u32::from(c) * 255 + u32::from(a) / 2) / u32::from(a)).min(255) as u8;
-                [un(p[0]), un(p[1]), un(p[2]), a]
+                [un(r), un(g), un(b), a]
             }
         })
         .collect()

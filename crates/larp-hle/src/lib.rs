@@ -10,6 +10,14 @@
 //!
 //! Resolution order for every import: an implementation in [`modules`],
 //! then the host if [`HostPolicy`] allows that DLL, then `Missing`.
+//!
+//! Lint policy: `clippy::not_unsafe_ptr_arg_deref` is allowed only in the
+//! [`modules`] that implement title imports. Their functions are safe
+//! `extern "system"` callbacks, because the title's import table fixes that
+//! function-pointer type; the pointer's validity is the emulator's
+//! memory-model contract, which a Rust `unsafe fn` signature cannot express
+//! without changing the ABI. The lint cannot model that boundary; do not add
+//! the allow to code that is not an FFI export.
 
 /// Asserts a struct's size and field offsets against the Xbox console ABI.
 #[cfg(test)]

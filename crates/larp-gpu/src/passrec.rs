@@ -704,7 +704,11 @@ pub(crate) fn before(
                 }
             }
             for (tex, place, resource) in inputs {
-                let copy = texture(list, c, &tex, "in", place, resource, id, record_frame);
+                let copy = texture(
+                    list,
+                    c,
+                    PassTexture { tex: &tex, role: "in", place, resource, exec: id, record_frame },
+                );
                 exec.copies.push(copy);
             }
         }
@@ -760,7 +764,20 @@ pub(crate) fn after(list: &HostList, token: Option<Token>) {
     let copies: Vec<TexCopy> = token
         .outputs
         .iter()
-        .map(|(tex, place, resource)| texture(list, c, tex, "out", place.clone(), *resource, token.id, token.record_frame))
+        .map(|(tex, place, resource)| {
+            texture(
+                list,
+                c,
+                PassTexture {
+                    tex,
+                    role: "out",
+                    place: place.clone(),
+                    resource: *resource,
+                    exec: token.id,
+                    record_frame: token.record_frame,
+                },
+            )
+        })
         .collect();
     let mut pending = lock(&PENDING);
     if let Some(e) = pending.as_mut().and_then(|p| p.get_mut(&token.list)).and_then(|v| v.iter_mut().rev().find(|e| e.id == token.id)) {
@@ -796,20 +813,23 @@ fn crop_box(c: &Config, w: u32, h: u32, block: bool, depth_stencil: bool) -> [u3
     [x, y, bw, bh]
 }
 
-/// Records a copy of subresource 0 of `tex` (in the layout the list's last
-/// use of it needs, `crate::barriers::read_first`) on `list`, into the
-/// ring or the pool.
-#[allow(clippy::too_many_arguments)]
-fn texture(
-    list: &HostList,
-    c: &Config,
-    tex: &Arc<crate::resource::HostTexture>,
+/// The texture [`texture`] copies: `tex`, the title's `resource` it is, its
+/// `role` and `place` in the pass, and the execution and frame it is
+/// recorded in.
+struct PassTexture<'a> {
+    tex: &'a Arc<crate::resource::HostTexture>,
     role: &'static str,
     place: String,
     resource: usize,
     exec: u64,
     record_frame: u64,
-) -> TexCopy {
+}
+
+/// Records a copy of subresource 0 of `t.tex` (in the layout the list's last
+/// use of it needs, `crate::barriers::read_first`) on `list`, into the
+/// ring or the pool.
+fn texture(list: &HostList, c: &Config, t: PassTexture<'_>) -> TexCopy {
+    let PassTexture { tex, role, place, resource, exec, record_frame } = t;
     let host = Arc::as_ptr(tex) as usize;
     // SAFETY: a live texture.
     let d = unsafe { tex.texture.GetDesc() };

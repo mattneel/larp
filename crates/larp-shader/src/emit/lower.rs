@@ -318,6 +318,10 @@ pub(super) fn computed_with_readers(p: &Program, readers: &Readers, v: Value, de
     false
 }
 
+/// A descriptor handle's cache key: (block, descriptor load, first dword, sampler, props)
+/// ([`Lower::handle`]).
+type HandleKey = (usize, Site, u8, bool, (u32, u32));
+
 struct Lower<'a> {
     s: Shader,
     x: &'a Parts<'a>,
@@ -370,7 +374,7 @@ struct Lower<'a> {
     scalar: HashMap<Site, Address>,
     exports: HashMap<Site, &'a Export>,
     interps: HashMap<Site, &'a Interp>,
-    handles: HashMap<(usize, Site, u8, bool, (u32, u32)), V>,
+    handles: HashMap<HandleKey, V>,
     /// Element strides read from the host's table by heap slot
     /// ([`super::shader::SLOT_STRIDES`]), by block and descriptor load.
     strides: HashMap<(usize, Site, u8), V>,
@@ -1159,6 +1163,10 @@ struct Made {
     reads: HashSet<(usize, usize)>,
 }
 
+/// Whether the lanes in EXEC at a place were in EXEC at each of the given writes, as
+/// (block, instruction) ([`scalar_made`]'s `covers`).
+type Covers<'c> = dyn Fn(&[(usize, usize)], (usize, usize)) -> bool + 'c;
+
 /// The compiler computes with scalars in VGPRs (a float operation has no scalar form) and
 /// takes the result back with `v_readfirstlane_b32`: every lane in EXEC holds the same number,
 /// a function of scalars. Two host waves need not exchange such a read (two or four group
@@ -1294,7 +1302,7 @@ fn scalar_made(p: &Program, st: &Structured, all: &[bool], per_lane: &[Value]) -
                 if sections[b].iter().any(|(s, sec)| i > *s && i < sec.end) {
                     continue;
                 }
-                let made_at = |reg: u8, sites: &HashMap<Value, Vec<(usize, usize)>>, covers: &dyn Fn(&[(usize, usize)], (usize, usize)) -> bool| {
+                let made_at = |reg: u8, sites: &HashMap<Value, Vec<(usize, usize)>>, covers: &Covers<'_>| {
                     inst.read(Reg::V(reg)).is_some_and(|y| sites.get(&y).is_some_and(|s| covers(s, (b, i))))
                 };
                 if name == "v_readfirstlane_b32" {
@@ -1976,8 +1984,8 @@ fn lds_left_out(p: &Program, st: &Structured, all: &[bool], meet: Option<&[Meeti
         }
     }
     let mut left = LdsLeft { reads: HashSet::new(), start: vec![false; n], exit: vec![false; n] };
-    for b in 0..n {
-        walk(b, dirty_in[b], Some(&mut left));
+    for (b, &dirty) in dirty_in.iter().enumerate() {
+        walk(b, dirty, Some(&mut left));
     }
     left
 }
@@ -2325,6 +2333,10 @@ pub(super) fn reads_mask_as_data(st: &Structured, i: &Inst) -> bool {
     })
 }
 
+/// One element of a packed parameter: (dword, register, column, columns)
+/// ([`packed_layout`]).
+type PackedElement = (u8, u8, u8, u8);
+
 /// The parameters packing 16-bit rows two per dword and where each lays
 /// its elements out: (first row, [(dword, register, column, columns)]).
 ///
@@ -2340,7 +2352,7 @@ pub(super) fn reads_mask_as_data(st: &Structured, i: &Inst) -> bool {
 /// column 3, behind the three columns of TEXCOORD4) in dword 3 of
 /// parameter 3, after TEXCOORD5 and TEXCOORD7, while the high half of
 /// TEXCOORD4's second dword stays zero.
-type PackedLayout = Vec<(u8, Vec<(u8, u8, u8, u8)>)>;
+type PackedLayout = Vec<(u8, Vec<PackedElement>)>;
 
 fn packed_layout(elements: &[SigElement], packs: &[(u8, Option<u8>)]) -> PackedLayout {
     let of_row = |r: u8| {
@@ -2355,7 +2367,7 @@ fn packed_layout(elements: &[SigElement], packs: &[(u8, Option<u8>)]) -> PackedL
     packs.sort_unstable();
     packs.dedup_by_key(|p| p.0);
     // Per parameter: its first row, the dwords used, the elements.
-    let mut layout: Vec<(u8, u8, Vec<(u8, u8, u8, u8)>)> = Vec::new();
+    let mut layout: Vec<(u8, u8, Vec<PackedElement>)> = Vec::new();
     let mut behind = Vec::new();
     for &(a, b) in &packs {
         let mut placed = Vec::new();
@@ -2493,6 +2505,15 @@ fn half_input_partners(io: &StageIo, inputs: &[SigElement]) -> HashMap<u8, u8> {
 
 fn unsupported(offset: usize, what: Why) -> Stop {
     Stop::Fail(ShaderError::Unsupported { offset, what })
+}
+
+/// The 16-bit vector operations [`Lower::valu16_op`] lowers as floats, by how many sources
+/// they take.
+#[derive(Clone, Copy)]
+struct F16Lists<'a> {
+    float1: &'a [&'a str],
+    float2: &'a [&'a str],
+    float3: &'a [&'a str],
 }
 
 /// Whether the console runs a pixel program's depth and stencil tests
@@ -11422,19 +11443,22 @@ impl<'a> Lower<'a> {
         {
             return None;
         }
-        Some(self.valu16_op(inst, name, guard, FLOAT1, FLOAT2, FLOAT3))
+        let lists = F16Lists {
+            float1: FLOAT1,
+            float2: FLOAT2,
+            float3: FLOAT3,
+        };
+        Some(self.valu16_op(inst, name, guard, lists))
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn valu16_op(
         &mut self,
         inst: &Inst,
         name: &str,
         guard: Option<V>,
-        float1: &[&str],
-        float2: &[&str],
-        float3: &[&str],
+        lists: F16Lists,
     ) -> Result<(), Why> {
+        let F16Lists { float1, float2, float3 } = lists;
         let Fields::Valu(v) = &inst.fields else {
             unreachable!()
         };

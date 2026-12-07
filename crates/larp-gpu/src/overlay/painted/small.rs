@@ -2,7 +2,7 @@
 //! generation the rate shown), then unless hidden the frame time and the 1 % low.
 
 use super::super::panels::{self, Part};
-use super::canvas::{Align, Canvas};
+use super::canvas::{Align, Canvas, CanvasText};
 use super::paint::{O_CYAN, O_LABEL, O_WHITE, Snapshot};
 
 /// The reference's height: layouts are drawn for a screen of this many pixels and scaled to the
@@ -68,16 +68,16 @@ pub(super) fn paint(s: &Snapshot, height: u32) -> Canvas {
             (size, 0.0)
         };
         let mid = (8.0 + 9.0) - lift;
-        x += c.text(
-            x * k,
-            (mid - drawn * 0.62) * k,
-            size * k,
-            *weight,
-            *colour,
-            1.0,
-            Align::Left,
-            t,
-        ) / k;
+        x += c.text(CanvasText {
+            x: x * k,
+            y: (mid - drawn * 0.62) * k,
+            size: size * k,
+            weight: *weight,
+            color: *colour,
+            alpha: 1.0,
+            align: Align::Left,
+            text: t,
+        }) / k;
     }
     let w = (((x + pad) * k).ceil() as u32).min(c.w);
     let mut out = Canvas::new(w, h);

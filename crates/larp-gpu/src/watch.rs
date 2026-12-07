@@ -1979,8 +1979,10 @@ pub(crate) mod calls {
 
     use super::PAGE;
 
-    /// (site, first page, last page, failed) -> calls since the last report.
-    static CALLS: Mutex<Option<HashMap<(u8, usize, usize, bool), u64>>> = Mutex::new(None);
+    /// (site, first page, last page, failed).
+    type CallKey = (u8, usize, usize, bool);
+    /// [`CallKey`] -> calls since the last report.
+    static CALLS: Mutex<Option<HashMap<CallKey, u64>>> = Mutex::new(None);
 
     /// (first page, last page) -> the spans `(start, end)` of the host
     /// copies asked about in that range since the last report (at most

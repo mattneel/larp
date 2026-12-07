@@ -714,7 +714,7 @@ fn read_controls(path: &Path) -> Option<String> {
 /// A `controls.ini`'s bytes as text, as [`read_controls`] decodes them.
 pub(crate) fn decode_controls(bytes: &[u8]) -> String {
     let utf16 = |rest: &[u8], word: fn([u8; 2]) -> u16| {
-        let words = rest.chunks_exact(2).map(|c| word([c[0], c[1]]));
+        let words = rest.as_chunks::<2>().0.iter().map(|&[lo, hi]| word([lo, hi]));
         char::decode_utf16(words)
             .map(|c| c.unwrap_or('\u{FFFD}'))
             .collect()
@@ -2460,12 +2460,13 @@ fn eval_buttons(
     buttons
 }
 
-/// The pad outputs a vehicle override rewrites.
+/// The pad outputs a vehicle (driving or flight) override rewrites.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Overrides {
     buttons: u32,
     left_trigger: f32,
     right_trigger: f32,
+    left_x: f32,
     left_y: f32,
 }
 
@@ -2585,39 +2586,29 @@ fn eval_flight_buttons(cfg: &Bindings, keys: &[KeyState], mb: u32, direct_active
 /// or climb / descend, X / B yaw, the left stick pitch and roll, RB fire, L3
 /// the landing gear). Move keys that are not flight
 /// keys still move the left stick; LMB / RMB stay RT / LT.
-#[allow(clippy::too_many_arguments)]
-fn apply_flight_overrides(
-    cfg: &Bindings,
-    keys: &[KeyState],
-    mb: u32,
-    buttons: &mut u32,
-    left_trigger: &mut f32,
-    right_trigger: &mut f32,
-    left_x: &mut f32,
-    left_y: &mut f32,
-) {
+fn apply_flight_overrides(cfg: &Bindings, keys: &[KeyState], mb: u32, out: &mut Overrides) {
     let f = &cfg.flight;
     let held = |vks: &[u8]| -> f32 { if any_bound_vk_held(keys, mb, vks) { 1.0 } else { 0.0 } };
     let free = |vks: &[u8]| -> f32 {
         if vks.iter().any(|&vk| !f.claims(vk) && bound_vk_held(keys, mb, vk)) { 1.0 } else { 0.0 }
     };
-    *left_x = (held(&f.roll_right) - held(&f.roll_left) + free(&[cfg.move_right]) - free(&[cfg.move_left])).clamp(-1.0, 1.0);
-    *left_y = (held(&f.pitch_down) - held(&f.pitch_up) + free(&[cfg.move_up]) - free(&[cfg.move_down])).clamp(-1.0, 1.0);
-    *right_trigger = right_trigger.max(held(&f.throttle_up));
-    *left_trigger = left_trigger.max(held(&f.throttle_down));
+    out.left_x = (held(&f.roll_right) - held(&f.roll_left) + free(&[cfg.move_right]) - free(&[cfg.move_left])).clamp(-1.0, 1.0);
+    out.left_y = (held(&f.pitch_down) - held(&f.pitch_up) + free(&[cfg.move_up]) - free(&[cfg.move_down])).clamp(-1.0, 1.0);
+    out.right_trigger = out.right_trigger.max(held(&f.throttle_up));
+    out.left_trigger = out.left_trigger.max(held(&f.throttle_down));
     // GTA VI's aircraft scheme (as documented in upstream PRs #482 and #794):
     // yaw left / right are X / B, fire is RB, the landing gear is L3.
     if held(&f.yaw_left) > 0.0 {
-        *buttons |= X;
+        out.buttons |= X;
     }
     if held(&f.yaw_right) > 0.0 {
-        *buttons |= B;
+        out.buttons |= B;
     }
     if held(&f.fire) > 0.0 {
-        *buttons |= RIGHT_SHOULDER;
+        out.buttons |= RIGHT_SHOULDER;
     }
     if held(&f.gear) > 0.0 {
-        *buttons |= LEFT_STICK;
+        out.buttons |= LEFT_STICK;
     }
 }
 
@@ -2711,21 +2702,14 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
     let mut right_trigger = bound_trigger(cfg.right_trigger_vk, MB_LEFT);
     let mut left_y = on(cfg.move_up) - on(cfg.move_down);
     let mut left_x = on(cfg.move_right) - on(cfg.move_left);
-    if driving {
-        let mut out = Overrides { buttons, left_trigger, right_trigger, left_y };
-        apply_driving_overrides(&cfg, keys, mb, wheel_open, cinematic, &mut out);
-        Overrides { buttons, left_trigger, right_trigger, left_y } = out;
-    } else if flying {
-        apply_flight_overrides(
-            &cfg,
-            keys,
-            mb,
-            &mut buttons,
-            &mut left_trigger,
-            &mut right_trigger,
-            &mut left_x,
-            &mut left_y,
-        );
+    if driving || flying {
+        let mut out = Overrides { buttons, left_trigger, right_trigger, left_x, left_y };
+        if driving {
+            apply_driving_overrides(&cfg, keys, mb, wheel_open, cinematic, &mut out);
+        } else {
+            apply_flight_overrides(&cfg, keys, mb, &mut out);
+        }
+        Overrides { buttons, left_trigger, right_trigger, left_x, left_y } = out;
     }
 
     // The world map's clicks (`crate::mapmouse`): short presses of A, B, X,
@@ -3241,7 +3225,7 @@ mod tests {
     #[test]
     fn driving_rmb_does_not_strobe_lb_while_lmb_fires_rb() {
         let cfg = default_bindings();
-        let mut out = Overrides { buttons: 0, left_trigger: 1.0, right_trigger: 0.0, left_y: 0.0 };
+        let mut out = Overrides { buttons: 0, left_trigger: 1.0, right_trigger: 0.0, left_x: 0.0, left_y: 0.0 };
         apply_driving_overrides(&cfg, &[], MB_RIGHT, false, false, &mut out);
         assert_eq!(out.buttons & LEFT_SHOULDER, 0, "RMB must not press LB while driving");
         assert_eq!(out.left_trigger, 0.0, "RMB must not apply brake trigger in keyboard driving");
@@ -3258,7 +3242,7 @@ mod tests {
         );
 
         // In Cinematic Camera, RMB / LMB stay LT / RT for Auto Drive speed controls.
-        let mut cin = Overrides { buttons: 0, left_trigger: 1.0, right_trigger: 1.0, left_y: 0.0 };
+        let mut cin = Overrides { buttons: 0, left_trigger: 1.0, right_trigger: 1.0, left_x: 0.0, left_y: 0.0 };
         apply_driving_overrides(&cfg, &[], MB_LEFT | MB_RIGHT, false, true, &mut cin);
         assert_eq!((cin.buttons, cin.left_trigger, cin.right_trigger), (0, 1.0, 1.0));
     }
@@ -3393,12 +3377,9 @@ mod tests {
     }
 
     fn fly(b: &Bindings, keys: &[KeyState], mb: u32) -> (u32, f32, f32, f32, f32) {
-        let mut buttons = eval_flight_buttons(b, keys, mb, true);
-        let (mut lt, mut rt) = (0.0, 0.0);
-        let mut lx = 0.0;
-        let mut ly = 0.0;
-        apply_flight_overrides(b, keys, mb, &mut buttons, &mut lt, &mut rt, &mut lx, &mut ly);
-        (buttons, lt, rt, lx, ly)
+        let mut out = Overrides { buttons: eval_flight_buttons(b, keys, mb, true), ..Overrides::default() };
+        apply_flight_overrides(b, keys, mb, &mut out);
+        (out.buttons, out.left_trigger, out.right_trigger, out.left_x, out.left_y)
     }
 
     #[test]
@@ -3436,9 +3417,9 @@ mod tests {
         // G landing gear (L3), not walk.
         assert_eq!(fly(&b, &[ks(b'G')], 0).0, LEFT_STICK);
         // LMB / RMB keep RT / LT (the triggers mnk_pad sets are not cleared).
-        let (mut buttons, mut lt, mut rt, mut lx, mut ly) = (0, 1.0, 1.0, 0.0, 0.0);
-        apply_flight_overrides(&b, &[], MB_LEFT | MB_RIGHT, &mut buttons, &mut lt, &mut rt, &mut lx, &mut ly);
-        assert_eq!((lt, rt), (1.0, 1.0));
+        let mut out = Overrides { left_trigger: 1.0, right_trigger: 1.0, ..Overrides::default() };
+        apply_flight_overrides(&b, &[], MB_LEFT | MB_RIGHT, &mut out);
+        assert_eq!((out.left_trigger, out.right_trigger), (1.0, 1.0));
         // Diagonals: nose up + roll right together.
         let (_, _, _, lx, ly) = fly(&b, &[ks(0x65), ks(0x66)], 0);
         assert_eq!((lx, ly), (1.0, -1.0));

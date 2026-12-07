@@ -221,16 +221,16 @@ impl At {
             f(file, offset, destination as u64, 0, u64::from(size));
         }
     }
-    /// [`At::read`] of level entry `entry` (from `extra` bytes into it) into
-    /// `handle`'s open change at `offset` of its range, `size` bytes; when
-    /// `wants` is false (the layer answered the change from a texture on the
-    /// card, `layer::wants_reads`) no read is made, and that is counted.
-    #[allow(clippy::too_many_arguments)]
-    fn read_for(&self, handle: u64, wants: bool, texinfo: usize, entry: u32, extra: u32, offset: u32, size: u32) {
+    /// [`At::read`] of level entry `r.entry` (from `r.extra` bytes into it)
+    /// into `handle`'s open change at `r.offset` of its range, `r.size`
+    /// bytes; when `wants` is false (the layer answered the change from a
+    /// texture on the card, `layer::wants_reads`) no read is made, and that
+    /// is counted.
+    fn read_for(&self, handle: u64, wants: bool, r: LevelRead) {
         if wants {
-            self.read(texinfo, entry, extra, layer::read_into(handle, u64::from(offset), u64::from(size)), size);
+            self.read(r.texinfo, r.entry, r.extra, layer::read_into(handle, u64::from(r.offset), u64::from(r.size)), r.size);
         } else {
-            layer::not_read(u64::from(size));
+            layer::not_read(u64::from(r.size));
         }
     }
     fn take_storage(&self, texture: u64, from: u64) {
@@ -300,6 +300,18 @@ impl At {
         // SAFETY: the title's slot array (a pointer to it) and texinfo.
         unsafe { Slot(get::<usize>(self.g(self.m.globals.slots)) + 16 * usize::from(get::<u16>(texinfo + 6))) }
     }
+}
+
+/// One read of [`At::read_for`]: level entry `entry` of `texinfo`'s file,
+/// from `extra` bytes into it, to `offset` of the change's range, `size`
+/// bytes.
+#[derive(Clone, Copy)]
+struct LevelRead {
+    texinfo: usize,
+    entry: u32,
+    extra: u32,
+    offset: u32,
+    size: u32,
 }
 
 /// A class table entry (56 bytes).
@@ -669,7 +681,7 @@ extern "system" fn residency_update(job: u64) -> u64 {
                         entry.set_memory(handle);
                         // 0x140122F1B (none for a set the layer has on
                         // the card)
-                        t.read_for(handle, layer::wants_reads(handle), texinfo, first, 0, 0, bytes);
+                        t.read_for(handle, layer::wants_reads(handle), LevelRead { texinfo, entry: first, extra: 0, offset: 0, size: bytes });
                         layer::issued(handle);
                         t.slot(texinfo).set_requested(entry.wanted());
                     }
@@ -798,7 +810,7 @@ fn commit_levels(t: &At, texinfo: usize, entry: Entry) {
         let first = class.first(entry.wanted());
         let bytes = u32::from(class.pages(first)) << 12;
         // 0x1443C4BD8
-        t.read_for(handle, layer::wants_reads(handle), texinfo, first, 0, 0, bytes);
+        t.read_for(handle, layer::wants_reads(handle), LevelRead { texinfo, entry: first, extra: 0, offset: 0, size: bytes });
         layer::issued(handle);
         return;
     }
@@ -827,7 +839,7 @@ fn commit_levels(t: &At, texinfo: usize, entry: Entry) {
         let bytes = u32::from(class.pages(last).wrapping_add(class.offset(last)).wrapping_sub(start)) << 12;
         if slices == 1 {
             // 0x1443C4A7F: the new levels in one read.
-            t.read_for(handle, wants, texinfo, next, 0, to, bytes);
+            t.read_for(handle, wants, LevelRead { texinfo, entry: next, extra: 0, offset: to, size: bytes });
             layer::issued(handle);
             return;
         }
@@ -846,7 +858,7 @@ fn commit_levels(t: &At, texinfo: usize, entry: Entry) {
                 for slice in 0..u32::from(slices) {
                     let to = u32::from(class.offset(at)).wrapping_add(slice.wrapping_mul(u32::from(class.stride()))) << 12;
                     // 0x1443C4B41
-                    t.read_for(handle, wants, texinfo, at, from, to, part);
+                    t.read_for(handle, wants, LevelRead { texinfo, entry: at, extra: from, offset: to, size: part });
                     from = from.wrapping_add(part);
                 }
             }

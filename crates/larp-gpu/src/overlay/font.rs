@@ -241,7 +241,6 @@ mod windows_gdi {
         ) -> *mut c_void;
         fn SelectObject(hdc: *mut c_void, object: *mut c_void) -> *mut c_void;
         fn DeleteObject(object: *mut c_void) -> i32;
-        #[allow(clippy::too_many_arguments)]
         fn CreateFontW(
             height: i32,
             width: i32,
@@ -270,6 +269,23 @@ mod windows_gdi {
     const ANTIALIASED_QUALITY: u32 = 4;
     const FW_NORMAL: i32 = 400;
 
+    /// A normal-weight font asked of GDI: `height` (negative: the character
+    /// height in pixels), its `quality` and NUL-terminated `face`.
+    struct FontSpec<'a> {
+        height: i32,
+        quality: u32,
+        face: &'a [u16],
+    }
+
+    /// `CreateFontW` for `spec`, the default charset and nothing else set.
+    ///
+    /// # Safety
+    /// `spec.face` ends with a NUL.
+    unsafe fn create_font(spec: FontSpec<'_>) -> *mut c_void {
+        // SAFETY: the caller's NUL-terminated face name, read for the call only.
+        unsafe { CreateFontW(spec.height, 0, 0, 0, FW_NORMAL, 0, 0, 0, 1, 0, 0, spec.quality, 0, spec.face.as_ptr()) }
+    }
+
     fn installed(families: &[&str]) -> Vec<u16> {
         let wide = |name: &str| name.encode_utf16().chain([0]).collect::<Vec<u16>>();
         // SAFETY: self-owned DC and font objects, deleted before returning.
@@ -280,7 +296,7 @@ mod windows_gdi {
             }
             let found = families.iter().copied().find(|family| {
                 let asked = wide(family);
-                let font = CreateFontW(-16, 0, 0, 0, FW_NORMAL, 0, 0, 0, 1, 0, 0, 0, 0, asked.as_ptr());
+                let font = create_font(FontSpec { height: -16, quality: 0, face: &asked });
                 if font.is_null() {
                     return false;
                 }
@@ -378,7 +394,7 @@ mod windows_gdi {
                 return None;
             }
             let old_bmp = SelectObject(dc, bmp);
-            let font = CreateFontW(-font_px, 0, 0, 0, FW_NORMAL, 0, 0, 0, 1, 0, 0, ANTIALIASED_QUALITY, 0, face.as_ptr());
+            let font = create_font(FontSpec { height: -font_px, quality: ANTIALIASED_QUALITY, face });
             if font.is_null() {
                 SelectObject(dc, old_bmp);
                 DeleteObject(bmp);

@@ -710,15 +710,19 @@ struct ByteRead {
     host: Result<(u64, u64, String), String>,
 }
 
+/// A draw: frame, its line in the frame's operations, the stage, lines
+/// that are not views, its views.
+#[cfg(feature = "diagnostics")]
+type DrawReads = (u64, u64, String, Vec<String>, Vec<ByteRead>);
+
 /// The draws of the named programs in the dumped frames.
 #[cfg(feature = "diagnostics")]
 struct Bytes {
     buffer: ID3D12Resource,
     /// Slots handed out.
     next: u64,
-    /// Per draw: frame, its line in the frame's operations, the stage,
-    /// lines that are not views, its views.
-    draws: Vec<(u64, u64, String, Vec<String>, Vec<ByteRead>)>,
+    /// Per draw ([`DrawReads`]).
+    draws: Vec<DrawReads>,
     /// Views whose host bytes were not read for want of slots.
     full: u64,
 }

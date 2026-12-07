@@ -103,10 +103,12 @@ struct Writes {
     hits: HashMap<Option<crate::bufobj::seen::Desc>, Hit>,
 }
 
+/// A writer's chain and the base of the reservation written (0: in none).
+type WriteSite = ([u64; DEPTH], usize);
 /// By chain and the base of the reservation written (0: in none).
-static FAULTS: Mutex<Option<HashMap<([u64; DEPTH], usize), Writes>>> = Mutex::new(None);
+static FAULTS: Mutex<Option<HashMap<WriteSite, Writes>>> = Mutex::new(None);
 /// The chains a report has shown.
-static SHOWN: Mutex<Option<std::collections::HashSet<([u64; DEPTH], usize)>>> = Mutex::new(None);
+static SHOWN: Mutex<Option<std::collections::HashSet<WriteSite>>> = Mutex::new(None);
 
 /// `LARP_WRITERS=1`: the first write to each 64 KiB block of
 /// write-watched title memory after a refresh took it is named too, as the
@@ -119,9 +121,11 @@ pub(crate) fn observing() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("LARP_WRITERS").is_some_and(|v| v == "1"))
 }
-static VIEWS: Mutex<Option<HashMap<([u64; DEPTH], u8), Seen>>> = Mutex::new(None);
+/// A binder's chain and the root slot bound (top bit: compute).
+type BindSite = ([u64; DEPTH], u8);
+static VIEWS: Mutex<Option<HashMap<BindSite, Seen>>> = Mutex::new(None);
 /// Those of them the engine's setters gave no size for (`crate::rootsize`).
-static SIZELESS: Mutex<Option<HashMap<([u64; DEPTH], u8), Seen>>> = Mutex::new(None);
+static SIZELESS: Mutex<Option<HashMap<BindSite, Seen>>> = Mutex::new(None);
 
 /// A guard fault at `at`, from the faulting thread's `context`: unwinds the
 /// title's frames from it.

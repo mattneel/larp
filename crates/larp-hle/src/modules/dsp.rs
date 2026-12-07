@@ -52,8 +52,8 @@ fn fft_plan() -> &'static FftPlan {
     FFT_PLAN.get_or_init(|| {
         let mut bit_rev = [0u16; FFT_SIZE];
         let shift = u16::BITS - FFT_LOG2;
-        for i in 0..FFT_SIZE {
-            bit_rev[i] = (i as u16).reverse_bits() >> shift;
+        for (i, slot) in bit_rev.iter_mut().enumerate() {
+            *slot = (i as u16).reverse_bits() >> shift;
         }
         let mut fwd_re = Vec::with_capacity(FFT_SIZE - 1);
         let mut fwd_im = Vec::with_capacity(FFT_SIZE - 1);
@@ -134,28 +134,28 @@ fn fft(re: &mut [f32; FFT_SIZE], im: &mut [f32; FFT_SIZE], inverse: bool) {
         (plan.fwd_re.as_slice(), plan.fwd_im.as_slice())
     };
     // Stage 0 (half = 1): twiddle is (1.0, 0.0).
-    for (rc, ic) in re.chunks_exact_mut(2).zip(im.chunks_exact_mut(2)) {
-        let (ar, br) = (rc[0], rc[1]);
-        let (ai, bi) = (ic[0], ic[1]);
-        rc[0] = ar + br;
-        rc[1] = ar - br;
-        ic[0] = ai + bi;
-        ic[1] = ai - bi;
+    for ([r0, r1], [i0, i1]) in re.as_chunks_mut::<2>().0.iter_mut().zip(im.as_chunks_mut::<2>().0) {
+        let (ar, br) = (*r0, *r1);
+        let (ai, bi) = (*i0, *i1);
+        *r0 = ar + br;
+        *r1 = ar - br;
+        *i0 = ai + bi;
+        *i1 = ai - bi;
     }
     // Stage 1 (half = 2): two butterflies per 4-element block.
     let (c0r, c0i, c1r, c1i) = (tw_re[1], tw_im[1], tw_re[2], tw_im[2]);
-    for (rc, ic) in re.chunks_exact_mut(4).zip(im.chunks_exact_mut(4)) {
-        let (t0r, t0i) = (rc[2] * c0r - ic[2] * c0i, rc[2] * c0i + ic[2] * c0r);
-        let (t1r, t1i) = (rc[3] * c1r - ic[3] * c1i, rc[3] * c1i + ic[3] * c1r);
-        let (a0r, a0i, a1r, a1i) = (rc[0], ic[0], rc[1], ic[1]);
-        rc[0] = a0r + t0r;
-        ic[0] = a0i + t0i;
-        rc[2] = a0r - t0r;
-        ic[2] = a0i - t0i;
-        rc[1] = a1r + t1r;
-        ic[1] = a1i + t1i;
-        rc[3] = a1r - t1r;
-        ic[3] = a1i - t1i;
+    for ([r0, r1, r2, r3], [i0, i1, i2, i3]) in re.as_chunks_mut::<4>().0.iter_mut().zip(im.as_chunks_mut::<4>().0) {
+        let (t0r, t0i) = (*r2 * c0r - *i2 * c0i, *r2 * c0i + *i2 * c0r);
+        let (t1r, t1i) = (*r3 * c1r - *i3 * c1i, *r3 * c1i + *i3 * c1r);
+        let (a0r, a0i, a1r, a1i) = (*r0, *i0, *r1, *i1);
+        *r0 = a0r + t0r;
+        *i0 = a0i + t0i;
+        *r2 = a0r - t0r;
+        *i2 = a0i - t0i;
+        *r1 = a1r + t1r;
+        *i1 = a1i + t1i;
+        *r3 = a1r - t1r;
+        *i3 = a1i - t1i;
     }
     for stage in 2..FFT_LOG2 {
         let half = 1usize << stage;
@@ -249,11 +249,13 @@ impl ConvolutionState {
             (ring_re_second, ring_im_second, ir_re_second, ir_im_second),
         ] {
             for (((xr, xi), ir_p), ii_p) in rr
-                .chunks_exact(HALF_BINS)
+                .as_chunks::<HALF_BINS>()
+                .0
+                .iter()
                 .rev()
-                .zip(ri.chunks_exact(HALF_BINS).rev())
-                .zip(ir.chunks_exact(HALF_BINS))
-                .zip(ii.chunks_exact(HALF_BINS))
+                .zip(ri.as_chunks::<HALF_BINS>().0.iter().rev())
+                .zip(ir.as_chunks::<HALF_BINS>().0)
+                .zip(ii.as_chunks::<HALF_BINS>().0)
             {
                 for b in 0..HALF_BINS {
                     let (xr, xi, ir_v, ii_v) = (xr[b], xi[b], ir_p[b], ii_p[b]);

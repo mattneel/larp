@@ -386,6 +386,12 @@ pub(super) fn find(p: &Program, st: &Structured, own_reads: &[Value]) -> Option<
                 _ => false,
             })
         };
+        let judge = Judge {
+            p,
+            st,
+            own_reads,
+            bool_alike: &bool_alike,
+        };
         let together: Vec<bool> = (0..n)
             .map(|b| match st.exits[b] {
                 LaneExit::Branch { when, .. } => st.wide.contains(&b) || bool_alike(&a, when, b),
@@ -452,7 +458,7 @@ pub(super) fn find(p: &Program, st: &Structured, own_reads: &[Value]) -> Option<
                     }
                     continue;
                 }
-                let (numbers, bits) = rule(p, st, &a, b, i, inst, own_reads, &bool_alike);
+                let (numbers, bits) = rule(&judge, &a, b, i, inst);
                 for &(reg, w) in &inst.writes {
                     let compare = matches!(inst.fields, Fields::Valu(_)) && matches!(reg, Reg::S(_)) && is_mask(w);
                     let ok = if compare { bits } else { numbers };
@@ -471,19 +477,20 @@ pub(super) fn find(p: &Program, st: &Structured, own_reads: &[Value]) -> Option<
     }
 }
 
+/// What [`rule`] judges by, the same for every instruction of a round: the program, its
+/// structure, the first-lane reads of its own, and whether a lane bit is alike.
+#[derive(Clone, Copy)]
+struct Judge<'a> {
+    p: &'a Program,
+    st: &'a Structured,
+    own_reads: &'a [Value],
+    bool_alike: &'a dyn Fn(&Alike, Bool, usize) -> bool,
+}
+
 /// Whether instruction `i` of block `b` writes numbers alike in every lane of the console
 /// wave, and (a compare, a carry) lane bits alike in every lane, given what is alike so far.
-#[allow(clippy::too_many_arguments)]
-fn rule(
-    p: &Program,
-    st: &Structured,
-    a: &Alike,
-    b: usize,
-    i: usize,
-    inst: &Inst,
-    own_reads: &[Value],
-    bool_alike: &dyn Fn(&Alike, Bool, usize) -> bool,
-) -> (bool, bool) {
+fn rule(judge: &Judge, a: &Alike, b: usize, i: usize, inst: &Inst) -> (bool, bool) {
+    let Judge { p, st, own_reads, bool_alike } = *judge;
     let name = inst.name();
     let is_mask = |v: Value| st.masks.contains_key(&v) || st.highs.contains_key(&v);
     let exec = |r: Reg| matches!(r, Reg::S(c) if c == EXEC || c == EXEC + 1);

@@ -471,10 +471,10 @@ fn raster(panel: &Panel, look: Look) -> Picture {
                     for x in x0..x1 {
                         let (u0, u1) = ((x - x0) as f32 / k, (x + 1 - x0) as f32 / k);
                         let mut cover = 0.0f32;
-                        for gy in (v0 as usize)..glyph.len().min(v1.ceil() as usize) {
+                        for (gy, line) in glyph.iter().enumerate().take(v1.ceil() as usize).skip(v0 as usize) {
                             let tall = v1.min(gy as f32 + 1.0) - v0.max(gy as f32);
-                            for gx in (u0 as usize)..glyph[gy].len().min(u1.ceil() as usize) {
-                                if glyph[gy][gx] {
+                            for (gx, &on) in line.iter().enumerate().take(u1.ceil() as usize).skip(u0 as usize) {
+                                if on {
                                     cover += tall * (u1.min(gx as f32 + 1.0) - u0.max(gx as f32));
                                 }
                             }
@@ -851,20 +851,22 @@ float4 shade(float4 at : SV_Position) : SV_Target {
         takes(format) && pass(host).is_some_and(|p| pipeline(host, p, format).is_some())
     }
 
-    /// Records `picture` (RGBA rows `pitch` bytes apart, `size` pixels)
-    /// blended over `back` (a copy destination, left so) at `at`.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn draw(
-        host: &Host,
-        list: &ID3D12GraphicsCommandList,
-        back: &ID3D12Resource,
-        format: DXGI_FORMAT,
-        (width, height): (u32, u32),
-        picture: &ID3D12Resource,
-        pitch: u32,
-        at: (u32, u32),
-        size: (u32, u32),
-    ) -> bool {
+    /// A picture blended by [`draw`]: `picture` (RGBA rows `pitch` bytes
+    /// apart, `size` pixels) over `back` (a copy destination, left so, of
+    /// `format`, `output` pixels) at `at`.
+    pub(super) struct OverlayDraw<'a> {
+        pub(super) back: &'a ID3D12Resource,
+        pub(super) format: DXGI_FORMAT,
+        pub(super) output: (u32, u32),
+        pub(super) picture: &'a ID3D12Resource,
+        pub(super) pitch: u32,
+        pub(super) at: (u32, u32),
+        pub(super) size: (u32, u32),
+    }
+
+    /// Records the blend of [`OverlayDraw`]'s picture over its back buffer.
+    pub(super) fn draw(host: &Host, list: &ID3D12GraphicsCommandList, d: OverlayDraw<'_>) -> bool {
+        let OverlayDraw { back, format, output: (width, height), picture, pitch, at, size } = d;
         if !takes(format) || at.0 >= width || at.1 >= height {
             return false;
         }
@@ -971,26 +973,30 @@ mod copy {
         height: u32,
     ) -> Option<Vec<ID3D12Resource>> {
         let texel = texel(format)?;
+        let rec = OverlayRecord { host, list, back, format, texel, width, height };
         let buffers: Vec<ID3D12Resource> = PLACES
             .iter()
             .filter(|&&place| SLOTS[place as usize].shown.load(std::sync::atomic::Ordering::Acquire))
-            .filter_map(|&place| record_one(host, list, back, format, texel, width, height, place))
+            .filter_map(|&place| record_one(&rec, place))
             .collect();
         (!buffers.is_empty()).then_some(buffers)
     }
 
-    /// [`record`] for the panel at `place`.
-    #[allow(clippy::too_many_arguments)]
-    fn record_one(
-        host: &crate::host::Host,
-        list: &ID3D12GraphicsCommandList,
-        back: &ID3D12Resource,
+    /// What [`record`] records into: the host, the list, and the back buffer
+    /// with its format, texel and size.
+    struct OverlayRecord<'a> {
+        host: &'a crate::host::Host,
+        list: &'a ID3D12GraphicsCommandList,
+        back: &'a ID3D12Resource,
         format: DXGI_FORMAT,
         texel: Texel,
         width: u32,
         height: u32,
-        place: Place,
-    ) -> Option<ID3D12Resource> {
+    }
+
+    /// [`record`] for the panel at `place`.
+    fn record_one(rec: &OverlayRecord<'_>, place: Place) -> Option<ID3D12Resource> {
+        let &OverlayRecord { host, list, back, format, texel, width, height } = rec;
         let mut drawn = DRAWN[place as usize].lock().unwrap_or_else(|e| e.into_inner());
         let sq = squeeze_of(width, height);
         let output = (width, height, format.0, sq);
@@ -1118,8 +1124,16 @@ mod copy {
             Place::Corner => super::panels::place((f.Width, f.Height), (width, height), (14 * height).div_ceil(941)),
             _ => ((width - f.Width) / 2, (height - f.Height) / 2),
         };
-        super::blend::draw(host, list, back, format, (width, height), buffer, f.RowPitch, at, (f.Width, f.Height))
-            .then(|| buffer.clone())
+        let draw = super::blend::OverlayDraw {
+            back,
+            format,
+            output: (width, height),
+            picture: buffer,
+            pitch: f.RowPitch,
+            at,
+            size: (f.Width, f.Height),
+        };
+        super::blend::draw(host, list, draw).then(|| buffer.clone())
     }
 
 }

@@ -140,8 +140,10 @@ struct Ring {
 }
 
 static RINGS: Mutex<Vec<Ring>> = Mutex::new(Vec::new());
-/// Opens by (ring, thread flags, live == snapshot).
-static OPENS: Mutex<Option<HashMap<(usize, Option<u8>, bool), u64>>> = Mutex::new(None);
+/// (ring, thread flags, live == snapshot).
+type OpenKey = (usize, Option<u8>, bool);
+/// Opens by [`OpenKey`].
+static OPENS: Mutex<Option<HashMap<OpenKey, u64>>> = Mutex::new(None);
 /// Uses by (ring, thread flags at the member's last open (`None`: no open
 /// seen), at the use, whether the nearest frame outside the layer at the
 /// use is the title's).
@@ -261,7 +263,7 @@ pub(crate) fn used(object: &Object, address: u64, asked: u64, kept: u64, who: &s
 pub(crate) fn report() {
     let opens: Vec<String> = {
         let opens = OPENS.lock().unwrap_or_else(|e| e.into_inner());
-        let mut rows: Vec<(&(usize, Option<u8>, bool), &u64)> = opens.iter().flatten().collect();
+        let mut rows: Vec<(&OpenKey, &u64)> = opens.iter().flatten().collect();
         rows.sort_by_key(|r| *r.0);
         rows.iter()
             .map(|((name, flags, same), n)| {

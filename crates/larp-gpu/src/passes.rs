@@ -117,13 +117,17 @@ static UNKNOWN_SIGNATURES: AtomicU64 = AtomicU64::new(0);
 static NOOP_BARRIERS: AtomicU64 = AtomicU64::new(0);
 /// Ended passes by their draws: 1, 2 to 3, 4 to 15, 16 to 63, 64 and more.
 static BY_DRAWS: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+/// [`TRANSITIONS`]' counts: by first entry (type, states before and after, whether it names a
+/// buffer), the calls and those that ended a pass.
+type Transitions = HashMap<(i32, i32, i32, bool), (u64, u64)>;
 /// The `ResourceBarrier` calls of no site, by their first entry (its type,
 /// the states before and after of a transition, whether it names a
 /// buffer): the calls, and those that ended a pass.
-#[allow(clippy::type_complexity)]
-static TRANSITIONS: Mutex<Option<HashMap<(i32, i32, i32, bool), (u64, u64)>>> = Mutex::new(None);
+static TRANSITIONS: Mutex<Option<Transitions>> = Mutex::new(None);
+/// [`GROUPS`]' counts: by group counts, the dispatches.
+type Groups = HashMap<(u32, u32, u32), u64>;
 /// Direct compute dispatches by their group counts.
-static GROUPS: Mutex<Option<HashMap<(u32, u32, u32), u64>>> = Mutex::new(None);
+static GROUPS: Mutex<Option<Groups>> = Mutex::new(None);
 
 /// A list's pass, as vkd3d-proton holds it.
 #[derive(Default, Clone, Copy)]
@@ -452,11 +456,14 @@ fn clear(list: *mut c_void, view: usize) {
     });
 }
 
-/// What the title's submissions held, by the title's queue and its kind:
+/// A title's queue and its kind, with what its submissions held:
 /// submissions, host lists, of them with nothing counted recorded, with
 /// no draw or dispatch but other counted calls, then their draws and
 /// their dispatches.
-static SUBMITTED: Mutex<Vec<((usize, u32), [u64; 6])>> = Mutex::new(Vec::new());
+type QueueCounts = ((usize, u32), [u64; 6]);
+/// What the title's submissions held, by the title's queue and its kind
+/// ([`QueueCounts`]).
+static SUBMITTED: Mutex<Vec<QueueCounts>> = Mutex::new(Vec::new());
 
 /// The title submits host lists (by their addresses) on its queue `queue`
 /// of the kind `kind`.

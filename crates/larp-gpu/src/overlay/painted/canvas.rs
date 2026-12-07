@@ -45,6 +45,19 @@ pub(crate) enum Align {
     Left,
 }
 
+/// What [`Canvas::text`] draws: `text` in Segoe UI of `size` pixels and `weight` (400 normal,
+/// 600 semibold, 700 bold), `color` at `alpha`, placed by `align` at `x`, its cell's top at `y`.
+pub(crate) struct CanvasText<'a> {
+    pub(crate) x: f32,
+    pub(crate) y: f32,
+    pub(crate) size: f32,
+    pub(crate) weight: i32,
+    pub(crate) color: [u8; 3],
+    pub(crate) alpha: f32,
+    pub(crate) align: Align,
+    pub(crate) text: &'a str,
+}
+
 impl Canvas {
     pub fn new(w: u32, h: u32) -> Canvas {
         Canvas {
@@ -71,20 +84,9 @@ impl Canvas {
         p[3] = (255.0 * a + f32::from(p[3]) * keep).round() as u8;
     }
 
-    /// `text` in Segoe UI of `size` pixels and `weight` (400 normal, 600 semibold, 700 bold),
-    /// its cell's top at `y`; returns its width.
-    #[allow(clippy::too_many_arguments)]
-    pub fn text(
-        &mut self,
-        x: f32,
-        y: f32,
-        size: f32,
-        weight: i32,
-        color: [u8; 3],
-        alpha: f32,
-        align: Align,
-        text: &str,
-    ) -> f32 {
+    /// Draws `t` ([`CanvasText`]); returns its width.
+    pub fn text(&mut self, t: CanvasText<'_>) -> f32 {
+        let CanvasText { x, y, size, weight, color, alpha, align, text } = t;
         // (Bahnschrift's condensed figures look smaller than Verdana's labels at one size.)
         let size = if weight >= 600 && size <= 18.0 * self.k {
             size * FIGURES
@@ -187,8 +189,11 @@ struct Gdi {
     face: Face,
     found: std::collections::HashMap<Face, bool>,
     /// Texts drawn before (labels repeat every picture; numbers often do).
-    cache: std::collections::HashMap<(Face, u32, i32, String), std::rc::Rc<(u32, u32, Vec<u8>)>>,
+    cache: DrawnTexts,
 }
+
+/// Texts drawn before, by face, size, weight and text: width, height and pixels.
+type DrawnTexts = std::collections::HashMap<(Face, u32, i32, String), std::rc::Rc<(u32, u32, Vec<u8>)>>;
 
 impl Drop for Gdi {
     /// The painting thread ends with its panel: what it made is given back.

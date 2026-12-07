@@ -557,12 +557,14 @@ fn imdct_half_inner(
         .iter()
         .zip(&rotations.pre_im)
         .zip(&rotations.reversed);
-    for ((front, back), ((&c, &s), &to)) in input
-        .chunks_exact(2)
-        .zip(input.chunks_exact(2).rev())
+    for ((&[a, _], &[_, b]), ((&c, &s), &to)) in input
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .zip(input.as_chunks::<2>().0.iter().rev())
         .zip(pre)
     {
-        let (a, b) = (front[0] as f64, back[1] as f64);
+        let (a, b) = (a as f64, b as f64);
         let to = to as usize;
         re[to] = a * c - b * s;
         im[to] = a * s + b * c;
@@ -575,28 +577,32 @@ fn imdct_half_inner(
         let (im0, im1) = im.split_at(half);
         let (pr0, pr1) = rotations.post_re[..m].split_at(half);
         let (pi0, pi1) = rotations.post_im[..m].split_at(half);
-        for ((((lo, hi), (&re_k, &im_k)), &c), &s) in out_lo
-            .chunks_exact_mut(2)
-            .zip(out_hi.chunks_exact_mut(2).rev())
+        for (((([lo0, _], [_, hi1]), (&re_k, &im_k)), &c), &s) in out_lo
+            .as_chunks_mut::<2>()
+            .0
+            .iter_mut()
+            .zip(out_hi.as_chunks_mut::<2>().0.iter_mut().rev())
             .zip(re0.iter().zip(im0))
             .zip(pr0)
             .zip(pi0)
         {
             let (wr, wi) = (re_k * c - im_k * s, re_k * s + im_k * c);
             // DCT-IV: c[2k] = Re, c[n-1-2k] = -Im; output j is c[n-1-j].
-            hi[1] = (wr as f32) * scale;
-            lo[0] = -(wi as f32) * scale;
+            *hi1 = (wr as f32) * scale;
+            *lo0 = -(wi as f32) * scale;
         }
-        for ((((hi, lo), (&re_k, &im_k)), &c), &s) in out_hi
-            .chunks_exact_mut(2)
-            .zip(out_lo.chunks_exact_mut(2).rev())
+        for (((([hi0, _], [_, lo1]), (&re_k, &im_k)), &c), &s) in out_hi
+            .as_chunks_mut::<2>()
+            .0
+            .iter_mut()
+            .zip(out_lo.as_chunks_mut::<2>().0.iter_mut().rev())
             .zip(re1.iter().zip(im1))
             .zip(pr1)
             .zip(pi1)
         {
             let (wr, wi) = (re_k * c - im_k * s, re_k * s + im_k * c);
-            lo[1] = (wr as f32) * scale;
-            hi[0] = -(wi as f32) * scale;
+            *lo1 = (wr as f32) * scale;
+            *hi0 = -(wi as f32) * scale;
         }
     } else {
         let post = rotations.post_re.iter().zip(&rotations.post_im);
@@ -691,32 +697,42 @@ impl Rotations {
         let re = &mut re[..m];
         let im = &mut im[..m];
         // Stage len = 2 (half = 1): twiddle is (1.0, 0.0).
-        for (rc, ic) in re.chunks_exact_mut(2).zip(im.chunks_exact_mut(2)) {
-            let (ar, br) = (rc[0], rc[1]);
-            let (ai, bi) = (ic[0], ic[1]);
-            rc[0] = ar + br;
-            rc[1] = ar - br;
-            ic[0] = ai + bi;
-            ic[1] = ai - bi;
+        for ([r0, r1], [i0, i1]) in re
+            .as_chunks_mut::<2>()
+            .0
+            .iter_mut()
+            .zip(im.as_chunks_mut::<2>().0.iter_mut())
+        {
+            let (ar, br) = (*r0, *r1);
+            let (ai, bi) = (*i0, *i1);
+            *r0 = ar + br;
+            *r1 = ar - br;
+            *i0 = ai + bi;
+            *i1 = ai - bi;
         }
         let mut len = 4;
         if len <= m {
             // Stage len = 4 (half = 2): two butterflies per block.
             let (cr0, ci0) = (self.twiddle_re[1], self.twiddle_im[1]);
             let (cr1, ci1) = (self.twiddle_re[2], self.twiddle_im[2]);
-            for (rc, ic) in re.chunks_exact_mut(4).zip(im.chunks_exact_mut(4)) {
-                let (tr0, ti0) = (rc[2] * cr0 - ic[2] * ci0, rc[2] * ci0 + ic[2] * cr0);
-                let (tr1, ti1) = (rc[3] * cr1 - ic[3] * ci1, rc[3] * ci1 + ic[3] * cr1);
-                let (ar0, ai0) = (rc[0], ic[0]);
-                let (ar1, ai1) = (rc[1], ic[1]);
-                rc[0] = ar0 + tr0;
-                ic[0] = ai0 + ti0;
-                rc[2] = ar0 - tr0;
-                ic[2] = ai0 - ti0;
-                rc[1] = ar1 + tr1;
-                ic[1] = ai1 + ti1;
-                rc[3] = ar1 - tr1;
-                ic[3] = ai1 - ti1;
+            for ([r0, r1, r2, r3], [i0, i1, i2, i3]) in re
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(im.as_chunks_mut::<4>().0.iter_mut())
+            {
+                let (tr0, ti0) = (*r2 * cr0 - *i2 * ci0, *r2 * ci0 + *i2 * cr0);
+                let (tr1, ti1) = (*r3 * cr1 - *i3 * ci1, *r3 * ci1 + *i3 * cr1);
+                let (ar0, ai0) = (*r0, *i0);
+                let (ar1, ai1) = (*r1, *i1);
+                *r0 = ar0 + tr0;
+                *i0 = ai0 + ti0;
+                *r2 = ar0 - tr0;
+                *i2 = ai0 - ti0;
+                *r1 = ar1 + tr1;
+                *i1 = ai1 + ti1;
+                *r3 = ar1 - tr1;
+                *i3 = ai1 - ti1;
             }
             len = 8;
         }

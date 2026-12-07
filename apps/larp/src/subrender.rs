@@ -137,7 +137,8 @@ struct View([u8; 32]);
 
 /// An added thread's views of the shadow maps' depth targets, by the row,
 /// the thread and the target.
-static SHADOW_VIEWS: std::sync::RwLock<Option<std::collections::HashMap<(usize, usize, usize), usize>>> = std::sync::RwLock::new(None);
+type ShadowViews = std::collections::HashMap<(usize, usize, usize), usize>;
+static SHADOW_VIEWS: std::sync::RwLock<Option<ShadowViews>> = std::sync::RwLock::new(None);
 
 /// The view of target `index` of the row at `row` for the thread whose
 /// index byte is `scaled / 16`. The title's five views of a target differ

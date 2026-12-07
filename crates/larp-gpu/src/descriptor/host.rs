@@ -2278,9 +2278,14 @@ pub(crate) fn buffer_copy(view: &View) -> Option<(crate::shadow::Found, u64, u64
     buffer_copy_by(view).map(|(copy, _)| copy)
 }
 
+/// A host copy found for a view's memory, with the range it covers
+/// (copy, address, bytes), and the title range (address, bytes) it was
+/// found by ([`buffer_copy_by`]).
+type BufferCopy = ((crate::shadow::Found, u64, u64), (u64, u64));
+
 /// [`buffer_copy`], with the title range (address, bytes) the copy was
 /// found by: the whole buffer, or the range the view reads.
-pub(crate) fn buffer_copy_by(view: &View) -> Option<((crate::shadow::Found, u64, u64), (u64, u64))> {
+pub(crate) fn buffer_copy_by(view: &View) -> Option<BufferCopy> {
     buffer_copy_watched(view)?.0
 }
 
@@ -2290,10 +2295,7 @@ pub(crate) fn buffer_copy_by(view: &View) -> Option<((crate::shadow::Found, u64,
 /// of. While no change of the copies there is told
 /// (`super::stage::changed`), the answer stands. `None` for other views and
 /// empty ranges.
-#[allow(clippy::type_complexity)]
-pub(crate) fn buffer_copy_watched(
-    view: &View,
-) -> Option<(Option<((crate::shadow::Found, u64, u64), (u64, u64))>, (u64, u64))> {
+pub(crate) fn buffer_copy_watched(view: &View) -> Option<(Option<BufferCopy>, (u64, u64))> {
     let (address, len) = buffer_range(view)?;
     if len == 0 {
         return None;

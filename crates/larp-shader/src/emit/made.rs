@@ -166,6 +166,10 @@ fn select_mask(inst: &Inst) -> Option<u8> {
 const DEPTH: usize = 6;
 const STEPS: usize = 256;
 
+/// What [`copied_from`] finds: the block of `x`'s join, the masks a bit can be a copy of
+/// with the blocks their edges leave, and whether a join hands the bit round a loop.
+type Copies = (usize, Vec<(Bool, usize)>, bool);
+
 /// The masks a joined mask's bit can be a copy of: `x` is a lane mask joined at a block's
 /// entry (EXEC put back after a branch's arms or around a loop: an [`Atom::Phi`]). A lane's
 /// bit of it is the bit of the mask that came over the edge the lane arrived by. Where that
@@ -186,7 +190,7 @@ fn copied_from(
     def: &HashMap<Value, (usize, Option<usize>)>,
     dominates: &dyn Fn(usize, usize) -> bool,
     x: Value,
-) -> Option<(usize, Vec<(Bool, usize)>, bool)> {
+) -> Option<Copies> {
     let join = |e: Bool| match st.bools.node(e) {
         Some((Atom::Phi(z), Bool::FALSE, Bool::TRUE)) if st.masks.get(&z) == Some(&e) => match def.get(&z) {
             Some(&(block, None)) => Some((z, block)),
@@ -233,17 +237,13 @@ fn copied_from(
 /// none whose writer is dominated by the join's block or by one of `through`, the blocks of
 /// the joins already taken apart (a bit written in a loop the join heads would be the last
 /// round's on the edge and this round's in `facts`).
-#[allow(clippy::too_many_arguments)]
 fn implied(
-    p: &Program,
-    st: &Structured,
-    def: &HashMap<Value, (usize, Option<usize>)>,
-    dominates: &dyn Fn(usize, usize) -> bool,
-    (seen, steps): (&std::cell::RefCell<Meets>, &std::cell::Cell<usize>),
+    search: &Search,
     (facts, at, through): (&[(Bool, bool)], usize, &[usize]),
     t: Bool,
     depth: usize,
 ) -> bool {
+    let Search { p, st, def, dominates, seen, steps } = *search;
     // (a question that takes too many steps is answered "not known")
     if steps.get() == 0 {
         return false;
@@ -271,7 +271,7 @@ fn implied(
         let mut through = through.to_vec();
         through.push(head);
         if outside.iter().all(|&(e, _)| {
-            !stale(e, &through) && implied(p, st, def, dominates, (seen, steps), (facts, at, &through), e, depth - 1)
+            !stale(e, &through) && implied(search, (facts, at, &through), e, depth - 1)
         }) {
             return true;
         }
@@ -304,12 +304,28 @@ fn implied(
         let with = |more: &[(Bool, bool)], at: usize| {
             let mut f = facts.to_vec();
             f.extend_from_slice(more);
-            implied(p, st, def, dominates, (seen, steps), (&f, at, &through), t, depth - 1)
+            implied(search, (&f, at, &through), t, depth - 1)
         };
         // (with the bit clear nothing new is known: only what already followed)
         with(&[(bit, false)], at) && outside.iter().all(|&(e, q)| with(&[(bit, true), (e, true)], q))
     })
 }
+
+/// What [`implied`] asks within, the same for one question all the way down: the program,
+/// its structure, where each value is written, which block dominates which, the meets
+/// already seen and the steps left.
+#[derive(Clone, Copy)]
+struct Search<'a> {
+    p: &'a Program,
+    st: &'a Structured,
+    def: &'a HashMap<Value, (usize, Option<usize>)>,
+    dominates: &'a dyn Fn(usize, usize) -> bool,
+    seen: &'a std::cell::RefCell<Meets>,
+    steps: &'a std::cell::Cell<usize>,
+}
+
+/// A question to [`implied`] at the top: (facts, block, what must hold).
+type Question = (Vec<(Bool, bool)>, usize, Bool);
 
 /// The values made of scalars and the first-lane reads they serve. `all`: per block, whether
 /// every lane runs it (`lower::all_lane_blocks`).
@@ -368,14 +384,22 @@ pub(super) fn find(p: &Program, st: &Structured, all: &[bool]) -> Made {
     };
     // whether `t` holds in every lane that is in block `at` with all of `facts` holding
     // (asked again and again while the set settles: each question is answered once)
-    let asked: std::cell::RefCell<HashMap<(Vec<(Bool, bool)>, usize, Bool), bool>> = Default::default();
+    let asked: std::cell::RefCell<HashMap<Question, bool>> = Default::default();
     let implies = |facts: &[(Bool, bool)], at: usize, t: Bool| {
         let key = (facts.to_vec(), at, t);
         if let Some(&known) = asked.borrow().get(&key) {
             return known;
         }
         let steps = std::cell::Cell::new(STEPS);
-        let r = implied(p, st, &def, &dominates, (&seen, &steps), (facts, at, &[]), t, DEPTH);
+        let search = Search {
+            p,
+            st,
+            def: &def,
+            dominates: &dominates,
+            seen: &seen,
+            steps: &steps,
+        };
+        let r = implied(&search, (facts, at, &[]), t, DEPTH);
         asked.borrow_mut().insert(key, r);
         r
     };
@@ -535,6 +559,10 @@ pub(super) fn find(p: &Program, st: &Structured, all: &[bool]) -> Made {
     made
 }
 
+/// What a first-lane read is made of ([`alike`]): the values, and the compares a select
+/// reads as (block, instruction).
+type MadeOf = (HashSet<Value>, HashSet<(usize, usize)>);
+
 /// The values a first-lane read of `w` (in block `at`) is made of, and the compares among
 /// them a select reads, if every lane of the console wave that gets to the read with `w`
 /// holds the same value; else the block where that fails.
@@ -552,7 +580,7 @@ fn alike(
     regions: &[(usize, Vec<bool>)],
     w: Value,
     at: usize,
-) -> Result<(HashSet<Value>, HashSet<(usize, usize)>), usize> {
+) -> Result<MadeOf, usize> {
     // made in `d`, used in `u`: `d` in a per-lane region that `u` is not in
     let apart = |d: usize, u: usize| regions.iter().any(|(_, r)| r[d] && !r[u]);
     // a join some of whose ways in a per-lane branch chose

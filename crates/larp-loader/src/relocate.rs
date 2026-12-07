@@ -186,13 +186,17 @@ unsafe fn decode(base: usize, begin: u32, end: u32, mut each: impl FnMut(&Instru
     }
 }
 
+/// The sites found, the lowest and highest offset the moved ranges span,
+/// and the image's executable sections.
+type Searched = (Vec<Site>, u32, u32, Vec<Range<u32>>);
+
 /// Every reference of the image's code to the ranges of `moved`, checked
 /// against the counts `moved` gives, with the lowest and highest offset the
 /// ranges span and the image's executable sections.
 ///
 /// # Safety
 /// `base` is a PE32+ image laid out as mapped.
-pub unsafe fn search(base: usize, moved: &[Moved]) -> Result<(Vec<Site>, u32, u32, Vec<Range<u32>>), MoveError> {
+pub unsafe fn search(base: usize, moved: &[Moved]) -> Result<Searched, MoveError> {
     // SAFETY: a mapped image, by contract.
     let layout = unsafe { layout(base) }.ok_or(MoveError::Headers)?;
     let mut ranges: Vec<(u32, u32, usize)> = moved.iter().enumerate().map(|(i, m)| (m.rva, m.len, i)).collect();

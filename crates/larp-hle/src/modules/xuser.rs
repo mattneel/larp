@@ -214,7 +214,7 @@ extern "system" fn resolve_privilege_result(_: This, block: *mut AsyncBlock) -> 
 /// The documented "failed to get token": tokens come from the service.
 pub const FAILED_TO_GET_TOKEN: HRESULT = 0x8924_5111_u32 as i32;
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // vtable slot 0xb8: the signature is fixed by the XUser token-and-signature ABI
 extern "system" fn token_async(
     _: This,
     _: Handle,

@@ -211,9 +211,11 @@ fn differs(address: u64, size: u32, pipeline: usize, then: &[u8], now: &[u8], fr
     }
     let dwords = |bytes: &[u8]| {
         bytes[first..]
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .take(4)
-            .map(|d| format!("{:08x}", u32::from_le_bytes([d[0], d[1], d[2], d[3]])))
+            .map(|&[a, b, c, d]| format!("{:08x}", u32::from_le_bytes([a, b, c, d])))
             .collect::<Vec<_>>()
             .join(" ")
     };

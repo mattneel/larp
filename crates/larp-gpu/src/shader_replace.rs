@@ -166,8 +166,11 @@ struct File {
     od: Option<Box<File>>,
 }
 
+/// The usable replacement files, by program hash and stage.
+type ReplacementFiles = HashMap<(ReplacementHash, &'static str), File>;
+
 /// The usable files of the folder, or why the folder was not read.
-static FOLDER: OnceLock<Result<HashMap<(ReplacementHash, &'static str), File>, String>> =
+static FOLDER: OnceLock<Result<ReplacementFiles, String>> =
     OnceLock::new();
 
 /// Programs replaced; files refused (when the folder was read, or at a
@@ -243,7 +246,7 @@ fn switched_off() -> bool {
 }
 
 /// The usable files, read by [`open`] at the start.
-fn files() -> &'static HashMap<(ReplacementHash, &'static str), File> {
+fn files() -> &'static ReplacementFiles {
     FOLDER.get().and_then(|f| f.as_ref().ok()).expect("shader_replace::open succeeded at the start")
 }
 
@@ -384,7 +387,7 @@ fn load_variant(path: &Path, base: &File, label: &str, refused: &mut u64) -> Opt
 
 fn compact(
     files: HashMap<(String, &'static str), File>,
-) -> HashMap<(ReplacementHash, &'static str), File> {
+) -> ReplacementFiles {
     files
         .into_iter()
         .map(|((hash, stage), file)| {

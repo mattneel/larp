@@ -1148,28 +1148,33 @@ struct Follow {
     next: u64,
 }
 
+/// A differing range to follow ([`Follow::add`]): `[at, at + now.len())`
+/// of a list's reads at its submission, in `part` of the heap, read by
+/// `asker`, from the submission `sent`; `runs` its first runs of differing
+/// bytes (offsets from `at`), `more` the others, `now` title memory over it;
+/// `said` whether it was said.
+#[cfg(feature = "diagnostics")]
+struct HeapAdd<'a> {
+    at: usize,
+    now: &'a [u8],
+    part: &'static str,
+    asker: Asker,
+    sent: Sent,
+    runs: &'a [(usize, usize)],
+    more: u32,
+    said: bool,
+}
+
 #[cfg(feature = "diagnostics")]
 impl Follow {
     const fn new() -> Follow {
         Follow { ranges: Vec::new(), index: Vec::new(), sorted: true, next: 0 }
     }
 
-    /// A differing range `[at, at + now.len())` of a list's reads at its
-    /// submission: `runs` its first runs of differing bytes (offsets from
-    /// `at`), `more` the others, `now` title memory over it. Its number,
-    /// unless [`FOLLOW_MOST`] are followed already.
-    #[allow(clippy::too_many_arguments)]
-    fn add(
-        &mut self,
-        at: usize,
-        now: &[u8],
-        part: &'static str,
-        asker: Asker,
-        sent: Sent,
-        runs: &[(usize, usize)],
-        more: u32,
-        said: bool,
-    ) -> Option<u64> {
+    /// A differing range of a list's reads at its submission
+    /// ([`HeapAdd`]). Its number, unless [`FOLLOW_MOST`] are followed
+    /// already.
+    fn add(&mut self, HeapAdd { at, now, part, asker, sent, runs, more, said }: HeapAdd<'_>) -> Option<u64> {
         if self.ranges.len() >= FOLLOW_MOST {
             UNFOLLOWED.fetch_add(1, Ordering::Relaxed);
             return None;
@@ -1356,7 +1361,7 @@ fn compare(ranges: &[(u64, u64, Asker)], sent: Sent) {
                 }
             }
             let said = say(a, b, part);
-            let id = follow.add(a, &now, part, asker, sent, &runs, more, said);
+            let id = follow.add(HeapAdd { at: a, now: &now, part, asker, sent, runs: &runs, more, said });
             if said {
                 let hex = |bytes: &[u8]| bytes[first..bytes.len().min(first + 16)].iter().map(|b| format!("{b:02x}")).collect::<String>();
                 let places: Vec<String> = runs.iter().map(|&(x, y)| format!("+{x:#x} ({} bytes)", y - x)).collect();

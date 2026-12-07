@@ -356,10 +356,13 @@ fn unaligned_blocks() -> bool {
     })
 }
 
+/// A [`SHAPES`] key: description key, first level shown, mip handle's.
+type ShapeKey = ([u32; 14], u32, bool);
+
 /// Shapes by description key, first level shown and whether the texture is
 /// a mip handle's (`crate::mips`); `None`: the layout library does not know
 /// the description.
-static SHAPES: Mutex<BTreeMap<([u32; 14], u32, bool), Option<Arc<Shape>>>> = Mutex::new(BTreeMap::new());
+static SHAPES: Mutex<BTreeMap<ShapeKey, Option<Arc<Shape>>>> = Mutex::new(BTreeMap::new());
 
 fn shape(key: &[u32; 14], first: u32, handle: bool) -> Option<Arc<Shape>> {
     if let Some(s) = SHAPES.lock().unwrap_or_else(|e| e.into_inner()).get(&(*key, first, handle)) {
@@ -2187,10 +2190,13 @@ pub(crate) fn due() -> Vec<u64> {
     due
 }
 
+/// A [`LINGER`] slot: submission, frame, slot, texture.
+type Lingering = (u64, u64, u64, Arc<Hosted>);
+
 /// Slots that show a texture whose memory the title released: the
 /// submission whose lists were the last sent when the drain heard of it,
 /// the frame then, the slot and the texture.
-static LINGER: Mutex<Vec<(u64, u64, u64, Arc<Hosted>)>> = Mutex::new(Vec::new());
+static LINGER: Mutex<Vec<Lingering>> = Mutex::new(Vec::new());
 static LINGERING: AtomicU64 = AtomicU64::new(0);
 
 /// Frames a slot keeps a released texture: the title's own wait between a
@@ -3780,8 +3786,12 @@ struct Doubt {
 struct Doubts {
     open: Vec<Doubt>,
     /// The open ones and those found standing: a doubt is followed once.
-    known: std::collections::HashSet<(usize, (u64, u64), Option<(u64, u64)>)>,
+    known: std::collections::HashSet<DoubtKey>,
 }
+
+/// A doubt's kind, its entry, and for an overlap the other entry.
+#[cfg(feature = "diagnostics")]
+type DoubtKey = (usize, (u64, u64), Option<(u64, u64)>);
 
 #[cfg(feature = "diagnostics")]
 static DOUBTED: Mutex<Option<Doubts>> = Mutex::new(None);
@@ -4530,6 +4540,9 @@ pub mod mips {
         }
     }
 
+    /// A texture's width, height, format (the title's code) and levels.
+    type SlotShape = (u16, u16, u8, u8);
+
     #[derive(Default)]
     struct Slot {
         /// (frame, event): `+n` / `-n` a swap-in to n levels (a load, a
@@ -4547,7 +4560,7 @@ pub mod mips {
         reversals_all: u64,
         /// The texture's width, height, format (the title's code) and
         /// levels, from its `rage_tex_desc` at the last swap-in.
-        shape: (u16, u16, u8, u8),
+        shape: SlotShape,
     }
 
     impl Slot {
@@ -4820,7 +4833,7 @@ pub mod mips {
             let changed = slots.values().filter(|s| s.swaps > 0).count();
             let reversing = slots.values().filter(|s| s.reversals > 0).count();
             let reversals: u64 = slots.values().map(|s| u64::from(s.reversals)).sum();
-            let mut top: Vec<(u16, u32, u64, (u16, u16, u8, u8), String)> = slots
+            let mut top: Vec<(u16, u32, u64, SlotShape, String)> = slots
                 .iter()
                 .filter(|(_, s)| s.reversals > 0)
                 .map(|(&i, s)| {

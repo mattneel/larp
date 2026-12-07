@@ -589,9 +589,13 @@ mod tests {
         SERIAL.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// One device's call counts as captured: totals, frame, in-frame counts,
+    /// most per frame, not-found and too-old counts.
+    type CallCounts = ([u64; CALLS], u64, [u32; CALLS], [u32; CALLS], u64, u64);
+
     #[derive(Debug, PartialEq)]
     struct Snapshot {
-        calls: [([u64; CALLS], u64, [u32; CALLS], [u32; CALLS], u64, u64); DEVICES + 1],
+        calls: [CallCounts; DEVICES + 1],
         timestamps: u64,
         age: u64,
         behind: u64,

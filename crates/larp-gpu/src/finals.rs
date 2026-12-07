@@ -288,14 +288,17 @@ pub(crate) fn remapped(at: usize, len: usize) {
     let _ = (at, len);
 }
 
+/// Per final range (by start), its generation and the parts copied at it.
+type HeldRanges = BTreeMap<usize, (u64, Vec<(usize, usize)>)>;
+
 /// What a host copy holds of final ranges: per range (by start), its
 /// generation and the parts of it copied at that generation, in order and
 /// apart.
 #[derive(Default)]
-pub(crate) struct Held(Mutex<BTreeMap<usize, (u64, Vec<(usize, usize)>)>>);
+pub(crate) struct Held(Mutex<HeldRanges>);
 
 impl Held {
-    fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<usize, (u64, Vec<(usize, usize)>)>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HeldRanges> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 

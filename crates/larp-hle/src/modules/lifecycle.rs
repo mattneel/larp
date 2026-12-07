@@ -5,7 +5,6 @@
 //! `larp` again, which waits for this process to be gone.
 #![allow(non_snake_case)]
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
-#![allow(clippy::too_many_arguments)]
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -114,6 +113,7 @@ pub extern "system" fn UnregisterAppConstrainedChangeNotification(registration: 
 /// The window procedure a title window had before ours.
 const TITLE_PROC: PCWSTR = w!("larp.wndproc");
 
+#[allow(clippy::too_many_arguments)] // user32 export: the signature is fixed by the Win32 ABI
 pub extern "system" fn CreateWindowExW(
     ex_style: u32,
     class: PCWSTR,
@@ -140,6 +140,7 @@ pub extern "system" fn CreateWindowExW(
 }
 
 /// See [`CreateWindowExW`].
+#[allow(clippy::too_many_arguments)] // user32 export: the signature is fixed by the Win32 ABI
 pub extern "system" fn CreateWindowExA(
     ex_style: u32,
     class: PCSTR,

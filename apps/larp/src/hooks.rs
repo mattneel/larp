@@ -1376,10 +1376,10 @@ fn watched_ring_locked(ring: usize, lock: *const u8) {
             let resource = lock.add(0x30).cast::<usize>().read_unaligned();
             let mut members = [0usize; 3];
             let mut member = None;
-            for i in 0..count as usize {
+            for (i, slot) in members.iter_mut().enumerate().take(count as usize) {
                 let buffer = ring_at.add(8 * i).cast::<usize>().read_unaligned();
                 if buffer != 0 {
-                    members[i] = (buffer as *const u8).add(0x18).cast::<usize>().read_unaligned();
+                    *slot = (buffer as *const u8).add(0x18).cast::<usize>().read_unaligned();
                 }
                 if buffer == resource {
                     member = Some(i as u8);

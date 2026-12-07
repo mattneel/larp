@@ -598,16 +598,16 @@ impl Memo {
                 drawstat::add(drawstat::RESOLVED_FED, 1);
                 let stamp = crate::descriptor::stage::seq();
                 let fresh = crate::shadow::find(address, len);
-                resolved_check::compare(
-                    asker.words(),
-                    "the fed heap",
+                resolved_check::compare(resolved_check::CompareQuery {
+                    asker: asker.words(),
+                    cache: "the fed heap",
                     address,
                     len,
                     stamp,
-                    None,
-                    Some((fed, address, len)),
-                    fresh.as_ref().map(|f| (f, address, len)),
-                );
+                    range: None,
+                    kept: Some((fed, address, len)),
+                    fresh: fresh.as_ref().map(|f| (f, address, len)),
+                });
             }
             return Some(fed.clone());
         }
@@ -632,16 +632,16 @@ impl Memo {
             {
                 drawstat::add(drawstat::RESOLVED_MEMO, 1);
                 let fresh = crate::shadow::find(address, len);
-                resolved_check::compare(
-                    asker.words(),
-                    "the draw state's memo",
+                resolved_check::compare(resolved_check::CompareQuery {
+                    asker: asker.words(),
+                    cache: "the draw state's memo",
                     address,
                     len,
-                    self.seq,
-                    None,
-                    Some((shadow, address, len)),
-                    fresh.as_ref().map(|f| (f, address, len)),
-                );
+                    stamp: self.seq,
+                    range: None,
+                    kept: Some((shadow, address, len)),
+                    fresh: fresh.as_ref().map(|f| (f, address, len)),
+                });
             }
             shadow.used_again();
             return Some(shadow.clone());
@@ -681,17 +681,20 @@ mod resolved_check {
     /// changes at `stamp`: a memo's (`range` none: any change since empties
     /// it), or a staged view's, the count up to which no change told met
     /// its `range`.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn compare(
-        asker: &str,
-        cache: &str,
-        address: u64,
-        len: u64,
-        stamp: u64,
-        range: Option<(u64, u64)>,
-        kept: Option<(&Arc<Shadow>, u64, u64)>,
-        fresh: Option<(&Arc<Shadow>, u64, u64)>,
-    ) {
+    pub(super) struct CompareQuery<'a> {
+        pub(super) asker: &'a str,
+        pub(super) cache: &'a str,
+        pub(super) address: u64,
+        pub(super) len: u64,
+        pub(super) stamp: u64,
+        pub(super) range: Option<(u64, u64)>,
+        pub(super) kept: Option<(&'a Arc<Shadow>, u64, u64)>,
+        pub(super) fresh: Option<(&'a Arc<Shadow>, u64, u64)>,
+    }
+
+    /// Compares the kept answer of `query` with the one found now
+    /// ([`CompareQuery`]).
+    pub(super) fn compare(CompareQuery { asker, cache, address, len, stamp, range, kept, fresh }: CompareQuery<'_>) {
         drawstat::add(drawstat::CHECK_COMPARED, 1);
         let same = match (kept, fresh) {
             (Some(k), Some(f)) => Arc::ptr_eq(k.0, f.0) && k.1 == f.1 && k.2 == f.2,
@@ -1114,6 +1117,57 @@ struct Entry {
     owed: bool,
     lasts: Lasts,
     own: Own,
+}
+
+/// The arguments of [`State::stand`] but the list it makes: the list's
+/// host list, view heap (host and title, with its key) and whether views
+/// are staged here; the view table at `table`, descriptor `first` of the
+/// heap, as `described` lays it out; the counts `now`; the entries the
+/// stage `reads`.
+struct Stand<'a> {
+    list: &'a HostList,
+    host: &'a crate::descriptor::host::HostHeap,
+    heap: &'a crate::descriptor::Heap,
+    heap_key: usize,
+    staged_here: bool,
+    table: u64,
+    first: u32,
+    described: Described,
+    now: Counts,
+    reads: Reads<'a>,
+}
+
+/// The arguments of [`State::carry_checked`]: the list, the record's
+/// `title` and `handle`, the view heap (with its key) and whether views
+/// are staged here; the entry `old` of the list before, the `word` the
+/// list carries, and whether that word names bytes by their place.
+#[cfg(feature = "diagnostics")]
+struct Carry<'a> {
+    list: &'a HostList,
+    title: Option<u32>,
+    host: &'a crate::descriptor::host::HostHeap,
+    heap_key: usize,
+    staged_here: bool,
+    handle: u64,
+    old: u32,
+    word: u32,
+    was_bytes: bool,
+}
+
+/// The arguments of [`State::list_entry`]: the list, the record's `title`
+/// and `handle`, the view heap (with its key) and whether views are
+/// staged here; the entry's `kind`, whether the stage `read`s it, and the
+/// word `kept` at a walk again.
+struct ListEntry<'a> {
+    list: &'a HostList,
+    title: Option<u32>,
+    host: &'a crate::descriptor::host::HostHeap,
+    heap_key: usize,
+    staged_here: bool,
+    handle: u64,
+    kind: ResourceType,
+    read: bool,
+    kept: Option<(Own, u32)>,
 }
 
 /// Where a table's list is, for [`State::built_mut`]: in the root slot,
@@ -5077,7 +5131,10 @@ impl State {
             let reads = Reads { named: &table_plan.named, bits: &table_plan.named_bits, picks };
             let lent = self.lent.take().unwrap_or_default();
             let mut built = std::mem::replace(self.built_mut(compute, at), lent);
-            let stood = self.stand(list, host, heap, heap_key, staged_here, (table, first, described), now, reads, &mut built);
+            let stood = self.stand(
+                Stand { list, host, heap, heap_key, staged_here, table, first, described, now, reads },
+                &mut built,
+            );
             self.lent = Some(std::mem::replace(self.built_mut(compute, at), built));
             stood?;
             let reach = (table_plan.named.len() as u32).max(picks.last().map_or(0, |&k| k + 1));
@@ -5257,17 +5314,9 @@ impl State {
     /// is read. None (and the list not made) if the description gives no
     /// layout, an entry needs a single slot and none is free, or there is no
     /// scratch memory.
-    #[allow(clippy::too_many_arguments)]
     fn stand(
         &mut self,
-        list: &HostList,
-        host: &crate::descriptor::host::HostHeap,
-        heap: &crate::descriptor::Heap,
-        heap_key: usize,
-        staged_here: bool,
-        (table, first, described): (u64, u32, Described),
-        now: Counts,
-        reads: Reads<'_>,
+        Stand { list, host, heap, heap_key, staged_here, table, first, described, now, reads }: Stand<'_>,
         built: &mut Built,
     ) -> Option<()> {
         use crate::tablefill::{self, N};
@@ -5357,7 +5406,17 @@ impl State {
                 let kept = match before {
                     Some(old) if carries(old) => {
                         #[cfg(feature = "diagnostics")]
-                        self.carry_checked(list, title(k), host, heap_key, staged_here, handle(k), old, built.words[k as usize], was_bytes);
+                        self.carry_checked(Carry {
+                            list,
+                            title: title(k),
+                            host,
+                            heap_key,
+                            staged_here,
+                            handle: handle(k),
+                            old,
+                            word: built.words[k as usize],
+                            was_bytes,
+                        });
                         built.entries[i] = match Lasts::of(old) {
                             Lasts::Counts if emptied => old | OWED,
                             Lasts::Opening if opened => old | OWED,
@@ -5384,7 +5443,17 @@ impl State {
                         Entry { word, owed: false, lasts: Lasts::List, own: Own::Place }
                     }
                     None => {
-                        self.list_entry(list, title(k), host, heap_key, staged_here, handle(k), entry_kind(e), reads.has(k), kept)?
+                        self.list_entry(ListEntry {
+                            list,
+                            title: title(k),
+                            host,
+                            heap_key,
+                            staged_here,
+                            handle: handle(k),
+                            kind: entry_kind(e),
+                            read: reads.has(k),
+                            kept,
+                        })?
                     }
                 };
                 changed |= entry.word != built.words[k as usize];
@@ -5430,8 +5499,17 @@ impl State {
                     Own::None => None,
                     own => Some((own, *word)),
                 };
-                let entry =
-                    self.list_entry(list, title(k), host, heap_key, staged_here, handle(k), entry_kind(*e), reads.has(k), kept);
+                let entry = self.list_entry(ListEntry {
+                    list,
+                    title: title(k),
+                    host,
+                    heap_key,
+                    staged_here,
+                    handle: handle(k),
+                    kind: entry_kind(*e),
+                    read: reads.has(k),
+                    kept,
+                });
                 let Some(entry) = entry else {
                     built.made = false;
                     return None;
@@ -5524,26 +5602,27 @@ impl State {
     /// for a stage that does not read the entry (a view not staged yet is
     /// made, nothing is made readable). The first differences are said.
     #[cfg(feature = "diagnostics")]
-    #[allow(clippy::too_many_arguments)]
     fn carry_checked(
         &mut self,
-        list: &HostList,
-        title: Option<u32>,
-        host: &crate::descriptor::host::HostHeap,
-        heap_key: usize,
-        staged_here: bool,
-        handle: u64,
-        old: u32,
-        word: u32,
-        was_bytes: bool,
+        Carry { list, title, host, heap_key, staged_here, handle, old, word, was_bytes }: Carry<'_>,
     ) {
         use crate::tablefill::{self, N};
         let found = if was_bytes {
             bytes_word(list, host, handle)
         } else {
-            self.list_entry(list, title, host, heap_key, staged_here, handle, entry_kind(old), false, None)
-                .filter(|e| e.own == Own::of(old))
-                .map(|e| e.word)
+            self.list_entry(ListEntry {
+                list,
+                title,
+                host,
+                heap_key,
+                staged_here,
+                handle,
+                kind: entry_kind(old),
+                read: false,
+                kept: None,
+            })
+            .filter(|e| e.own == Own::of(old))
+            .map(|e| e.word)
         };
         tablefill::add(N::CarryCompared, 1);
         if found == Some(word) {
@@ -5719,18 +5798,9 @@ impl State {
     /// (`crate::descriptor::stage::quick`). Otherwise the view is taken
     /// (found, or made now; nothing is held for it, [`State::live`]) and
     /// made readable.
-    #[allow(clippy::too_many_arguments)]
     fn list_entry(
         &mut self,
-        list: &HostList,
-        title: Option<u32>,
-        host: &crate::descriptor::host::HostHeap,
-        heap_key: usize,
-        staged_here: bool,
-        handle: u64,
-        kind: ResourceType,
-        read: bool,
-        kept: Option<(Own, u32)>,
+        ListEntry { list, title, host, heap_key, staged_here, handle, kind, read, kept }: ListEntry<'_>,
     ) -> Option<Entry> {
         use crate::descriptor::stage::{self, Found, Got};
         #[cfg(feature = "diagnostics")]
@@ -7083,16 +7153,16 @@ fn readable(
                 drawstat::add(drawstat::RESOLVED_STAGED, 1);
                 let (shadow, address, len) = resolved;
                 let now = crate::descriptor::host::buffer_copy(view);
-                resolved_check::compare(
-                    Asker::TableView.words(),
-                    "the staged view",
+                resolved_check::compare(resolved_check::CompareQuery {
+                    asker: Asker::TableView.words(),
+                    cache: "the staged view",
                     address,
                     len,
-                    _stamp,
-                    Some(_range),
-                    Some((shadow, address, len)),
-                    now.as_ref().map(|(s, a, l)| (&**s, *a, *l)),
-                );
+                    stamp: _stamp,
+                    range: Some(_range),
+                    kept: Some((shadow, address, len)),
+                    fresh: now.as_ref().map(|(s, a, l)| (&**s, *a, *l)),
+                });
             }
             resolved.0.used_again();
             Some(resolved)
@@ -7220,7 +7290,7 @@ fn readable(
             if let Some(copy) = &side.copy {
                 // SAFETY: a live resource.
                 let d = unsafe { copy.texture.GetDesc() };
-                crate::skinstat::read(*resource as usize, &d);
+                crate::skinstat::read(*resource, &d);
                 if d.Flags.0 & 7 == 0 {
                     tracing::trace!(
                         resource = format_args!("{resource:#x}"),
@@ -7247,7 +7317,7 @@ fn readable(
                 drawstat::add(drawstat::TEXTURE_RESOLVED, 1);
                 // SAFETY: a live resource.
                 let d = unsafe { copy.texture.GetDesc() };
-                crate::skinstat::written(*resource as usize, &d);
+                crate::skinstat::written(*resource, &d);
             }
             if let Some(copy) = &side.copy {
                 list.uses(*resource as This, copy, UNORDERED_ACCESS);

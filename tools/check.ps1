@@ -32,6 +32,7 @@ $ErrorActionPreference = 'Stop'
 $steps = @(
     @{ Name = 'test'; Kind = 'test'; Args = @('test', '--workspace', '--locked') },
     @{ Name = 'clippy'; Kind = 'lint'; Args = @('clippy', '--workspace', '--all-targets', '--locked', '--', '-D', 'warnings') },
+    @{ Name = 'clippy-diagnostics'; Kind = 'lint'; Args = @('clippy', '--workspace', '--all-targets', '--features', 'diagnostics', '--locked', '--', '-D', 'warnings') },
     @{ Name = 'check-diagnostics'; Kind = 'check'; Args = @('check', '--workspace', '--features', 'diagnostics') },
     @{ Name = 'check-diag-profile'; Kind = 'check'; Args = @('check', '--profile', 'diag', '-p', 'larp', '--features', 'diagnostics') },
     @{ Name = 'pso-blob-scoping'; Kind = 'test'; Args = @('test', '-p', 'larp-gpu', '--lib', 'legacy_windows_blobs_are_ignored_and_incomplete_identity_reuses_only_memory') },

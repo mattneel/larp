@@ -670,7 +670,7 @@ impl Layout {
         row_pitch: usize,
         depth_pitch: usize,
     ) -> Result<(), Error> {
-        self.walk::<true>(tiled, linear, mip, slice, row_pitch, depth_pitch)
+        self.walk::<true>(tiled, linear, Walk { mip, slice, row_pitch, depth_pitch })
     }
 
     /// The reverse of [`Layout::detile`]: linear rows into tiled memory.
@@ -683,20 +683,12 @@ impl Layout {
         row_pitch: usize,
         depth_pitch: usize,
     ) -> Result<(), Error> {
-        self.walk::<false>(linear, tiled, mip, slice, row_pitch, depth_pitch)
+        self.walk::<false>(linear, tiled, Walk { mip, slice, row_pitch, depth_pitch })
     }
 
     /// Copies contiguous runs in one direction between the two layouts.
-    #[allow(clippy::too_many_arguments)]
-    fn walk<const DETILE: bool>(
-        &self,
-        src: &[u8],
-        dst: &mut [u8],
-        mip: u32,
-        slice: u32,
-        row_pitch: usize,
-        depth_pitch: usize,
-    ) -> Result<(), Error> {
+    fn walk<const DETILE: bool>(&self, src: &[u8], dst: &mut [u8], walk: Walk) -> Result<(), Error> {
+        let Walk { mip, slice, row_pitch, depth_pitch } = walk;
         let m = self.mips.get(mip as usize).ok_or(Error::Invalid)?;
         let depth = m.depth;
         let first = if self.desc.dimension == Dimension::Tex3d {
@@ -807,6 +799,15 @@ impl Layout {
         });
         Ok(())
     }
+}
+
+/// One subresource and the linear row/depth pitches for [`Layout::walk`].
+#[derive(Clone, Copy)]
+struct Walk {
+    mip: u32,
+    slice: u32,
+    row_pitch: usize,
+    depth_pitch: usize,
 }
 
 fn copy_run<const DETILE: bool>(

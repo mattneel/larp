@@ -419,6 +419,9 @@ fn window_mapped_for(size: u64) -> Option<(ID3D12Resource, *mut u8)> {
     made
 }
 
+/// A shadow with the ranges of it the card is to be given.
+type ShadowRanges = (Arc<Shadow>, Vec<(usize, usize)>);
+
 /// The copies in the card's memory whose CPU side changed since they were
 /// last asked: each with the changed offsets, in order and joined where
 /// they touch. The ranges are taken: the caller copies them to the card's
@@ -430,7 +433,7 @@ fn window_mapped_for(size: u64) -> Option<(ID3D12Resource, *mut u8)> {
 /// that send knows the card did not hold these bytes yet
 /// ([`Shadow::card_merge_relay`]). Notes of sends that every fetch still to
 /// be merged came after are dropped.
-pub(crate) fn card_dirty(sent_as: u64) -> Vec<(Arc<Shadow>, Vec<(usize, usize)>)> {
+pub(crate) fn card_dirty(sent_as: u64) -> Vec<ShadowRanges> {
     let mut out = Vec::new();
     let mut carded = CARDED.lock().unwrap_or_else(|e| e.into_inner());
     let fetched = RELAY_FETCHED.load(Ordering::Acquire);
@@ -5053,8 +5056,8 @@ mod tests {
                     for _ in 0..12 {
                         let off = (next() as usize) % len;
                         let run = 1 + ((next() as usize) % 64).min(len - off);
-                        for j in off..off + run {
-                            b[j] ^= 1;
+                        for byte in &mut b[off..off + run] {
+                            *byte ^= 1;
                         }
                     }
                 }
@@ -5071,8 +5074,8 @@ mod tests {
                     // Long contiguous diff crossing multiple 32-byte boundaries.
                     let off = 17 + (case % 31);
                     let end = (len - 19).max(off);
-                    for j in off..end {
-                        b[j] = b[j].wrapping_add(1);
+                    for byte in &mut b[off..end] {
+                        *byte = byte.wrapping_add(1);
                     }
                 }
                 _ => {

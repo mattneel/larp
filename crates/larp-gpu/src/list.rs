@@ -610,6 +610,10 @@ pub(crate) fn cut_list(this: This) -> bool {
 /// the order those run in.
 pub(crate) type Parts = Vec<(Vec<ValueWait>, Vec<Detached>, Vec<usize>)>;
 
+/// A list [`detach_parts`] took: where its host lists are (entry, places),
+/// or none for a list with a wait.
+type TakenList = (This, Option<(usize, Vec<usize>)>);
+
 /// Takes the host sides of the submitted `lists`, part by part ([`cut`]),
 /// and leaves each list a closed host list for its next reset, as
 /// [`detach`] does. What comes back is in the order the queue runs it: a
@@ -624,7 +628,7 @@ pub(crate) fn detach_parts(lists: &[This]) -> Parts {
     let mut parts: Parts = vec![(Vec::new(), Vec::new(), Vec::new())];
     // The lists taken: where its host lists are (entry, places), or none
     // for a list with a wait.
-    let mut seen: Vec<(This, Option<(usize, Vec<usize>)>)> = Vec::new();
+    let mut seen: Vec<TakenList> = Vec::new();
     for &this in lists {
         if this.is_null() {
             continue;
@@ -1452,7 +1456,6 @@ fn owned_footprint_source(
 
 /// Records a texture to buffer copy (a read back) of [`copy_texture_region`]
 /// into `list`, or says why not.
-#[allow(clippy::too_many_arguments)] // the method's own arguments
 fn read_back(
     list: &crate::host::HostList,
     dst: CopyLocation,
@@ -1600,7 +1603,7 @@ pub(crate) fn copy_into_block(
     true
 }
 
-#[allow(clippy::too_many_arguments)] // the method's own arguments
+#[allow(clippy::too_many_arguments)] // the export table's callback signature fixes the arguments
 extern "system" fn copy_texture_region_x(
     this: This,
     dst: *const CopyLocation,

@@ -423,7 +423,8 @@ pub(crate) fn bound_split(list: &HostList, src: (&ID3D12Resource, u64)) -> Optio
     let (c, budget) = (clamp()?, list.budget()?);
     let bytes = u64::from(SPLIT) * PART_BYTES;
     let (dst, at) = list.indirect_slot(bytes)?;
-    clamp_into_at(list, c, (&dst, at), budget, src, None, spec, IN_PARTS).then_some((dst, at))
+    let clamp = ClampRecord { dst: (&dst, at), budget, src, count: None, spec, how: IN_PARTS };
+    clamp_into_at(list, c, clamp).then_some((dst, at))
 }
 
 /// Bits of the clamp's `has_count`.
@@ -619,23 +620,26 @@ pub(crate) fn record_check(list: &HostList, (src, src_offset): (&ID3D12Resource,
 pub(crate) static EXEMPT_ASKED: [std::sync::atomic::AtomicU64; 3] =
     [const { std::sync::atomic::AtomicU64::new(0) }; 3];
 
+/// A clamp to record ([`record_clamp_at`]): the records written from
+/// `dst`'s byte offset on into its buffer, the `budget` buffer's address,
+/// the record at `src` (and its count at `count`, if any), the layout
+/// `spec` (kind, stride, records), and `how` (the bits of `has_count`).
+struct ClampRecord<'a> {
+    dst: (&'a ID3D12Resource, u64),
+    budget: u64,
+    src: (&'a ID3D12Resource, u64),
+    count: Option<(&'a ID3D12Resource, u64)>,
+    spec: (u32, u32, u32),
+    how: u32,
+}
+
 /// The clamp into `list`'s scratch buffer `dst` from `at` bytes on, a place
 /// no earlier clamp of the recording wrote (`HostList::indirect_slot`):
 /// the scratch stays common, nothing orders the clamp's write after earlier
 /// work (the title's barrier, widened, orders the record it reads), and one
 /// global barrier orders it before the fetch.
-#[allow(clippy::too_many_arguments)]
-fn clamp_into_at(
-    list: &HostList,
-    c: &Clamp,
-    (dst, at): (&ID3D12Resource, u64),
-    budget: u64,
-    src: (&ID3D12Resource, u64),
-    count: Option<(&ID3D12Resource, u64)>,
-    spec: (u32, u32, u32),
-    how: u32,
-) -> bool {
-    let recorded = record_clamp_at(c, &list.list, (dst, at), budget, src, count, spec, how);
+fn clamp_into_at(list: &HostList, c: &Clamp, clamp: ClampRecord<'_>) -> bool {
+    let recorded = record_clamp_at(c, &list.list, clamp);
     if recorded {
         crate::barriers::wait(list, crate::barriers::Wait::ClampAfter);
     }
@@ -647,16 +651,10 @@ fn clamp_into_at(
 /// [`IN_PARTS`], one dispatch in parts ([`bound_split`]); 0, not. False,
 /// with nothing recorded, if the layout or the addresses do not fit the
 /// clamp.
-#[allow(clippy::too_many_arguments)]
 fn record_clamp_at(
     c: &Clamp,
     l: &ID3D12GraphicsCommandList,
-    (dst, dst_at): (&ID3D12Resource, u64),
-    budget: u64,
-    (src, src_offset): (&ID3D12Resource, u64),
-    count: Option<(&ID3D12Resource, u64)>,
-    (kind, stride, records): (u32, u32, u32),
-    how: u32,
+    ClampRecord { dst: (dst, dst_at), budget, src: (src, src_offset), count, spec: (kind, stride, records), how }: ClampRecord<'_>,
 ) -> bool {
     let Some(bytes) = validate_layout(
         (kind, stride, records),

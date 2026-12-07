@@ -729,12 +729,15 @@ pub(crate) fn missed(address: usize, len: usize, who: &'static std::panic::Locat
 
 // ----- The open-lock count -----
 
-/// The objects used under an open lock, by start: (bytes, bind, lists that
-/// used it recorded while a write lock on it was open, of them submitted
-/// with it still open, its creation chain).
+/// An object used under an open lock: (bytes, bind, lists that used it
+/// recorded while a write lock on it was open, of them submitted with it
+/// still open, its creation chain).
 #[cfg(feature = "diagnostics")]
-static OPEN_USES: std::sync::Mutex<BTreeMap<usize, (usize, u16, u64, u64, [u64; crate::writers::DEPTH])>> =
-    std::sync::Mutex::new(BTreeMap::new());
+type OpenUse = (usize, u16, u64, u64, [u64; crate::writers::DEPTH]);
+
+/// The objects used under an open lock, by start ([`OpenUse`]).
+#[cfg(feature = "diagnostics")]
+static OPEN_USES: std::sync::Mutex<BTreeMap<usize, OpenUse>> = std::sync::Mutex::new(BTreeMap::new());
 
 /// A list used `object` while a write lock on it was open (once per list
 /// and object: `crate::host::HostList::note_open_use`).
@@ -1051,8 +1054,7 @@ pub(crate) fn report(frames: f64) {
     seen::report();
     let objects: Vec<String> = {
         let map = OPEN_USES.lock().unwrap_or_else(|e| e.into_inner());
-        let mut rows: Vec<(usize, &(usize, u16, u64, u64, [u64; crate::writers::DEPTH]))> =
-            map.iter().map(|(&s, v)| (s, v)).collect();
+        let mut rows: Vec<(usize, &OpenUse)> = map.iter().map(|(&s, v)| (s, v)).collect();
         rows.sort_by_key(|r| std::cmp::Reverse((r.1.3, r.1.2)));
         rows.iter()
             .take(10)

@@ -11,7 +11,7 @@ default: help
 # formatting drift, so run `just fmt-check` separately.
 
 # Full gate, same steps and order as tools/check.ps1 (and CI).
-check: test lint diag invariants build
+check: test lint lint-diagnostics diag invariants build
 
 # Run every workspace test.
 test:
@@ -20,6 +20,10 @@ test:
 # Clippy over all targets with warnings denied.
 lint:
     cargo clippy --workspace --all-targets --locked -- -D warnings
+
+# Clippy over the diagnostics-gated code, which the default lint misses.
+lint-diagnostics:
+    cargo clippy --workspace --all-targets --features diagnostics --locked -- -D warnings
 
 # Format the workspace.
 fmt:
