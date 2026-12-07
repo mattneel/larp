@@ -152,7 +152,6 @@ pub(crate) fn submission() -> Opened {
 }
 
 impl Drop for Opened {
-    #[allow(clippy::drop_non_drop)] // a zone ends on its drop when tracy is on
     fn drop(&mut self) {
         if !larp_tracy::ON {
             return;
@@ -167,7 +166,6 @@ impl Drop for Opened {
 }
 
 /// The next stage of a submission (or the next part of a place).
-#[allow(clippy::drop_non_drop)] // a zone ends on its drop when tracy is on
 pub(crate) fn to(place: Place) {
     if !larp_tracy::ON {
         return;

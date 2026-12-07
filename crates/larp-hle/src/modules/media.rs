@@ -379,7 +379,6 @@ extern "system" fn end_from_url(
     f(host, result, kind, object)
 }
 
-#[allow(clippy::too_many_arguments)] // vtable slot: the signature is fixed by `IMFSourceResolver::BeginCreateObjectFromByteStream`
 extern "system" fn begin_from_stream(
     this: *mut Resolver,
     stream: Unknown,

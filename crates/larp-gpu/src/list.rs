@@ -1602,7 +1602,6 @@ pub(crate) fn copy_into_block(
     true
 }
 
-#[allow(clippy::too_many_arguments)] // the export table's callback signature fixes the arguments
 extern "system" fn copy_texture_region_x(
     this: This,
     dst: *const CopyLocation,

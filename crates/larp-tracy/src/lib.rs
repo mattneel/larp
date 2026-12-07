@@ -193,6 +193,15 @@ impl Zone {
     }
 }
 
+impl Drop for Zone {
+    fn drop(&mut self) {
+        // With the feature on, the `span` field's own drop ends the zone.
+        // With it off there is nothing to do. This impl exists in both
+        // builds so `drop(zone)` is a real drop rather than a no-op on an
+        // empty type.
+    }
+}
+
 /// A zone's text, formatted on the stack.
 #[cfg(feature = "tracy")]
 struct Text {

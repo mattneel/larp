@@ -1350,6 +1350,26 @@ pub(crate) enum Got {
     Other(View),
 }
 
+/// Why a view was not made in a staging slot ([`make_kept`],
+/// [`Mine::frame`]): which of [`Got::Direct`], [`Got::Refused`] the list's
+/// entry is instead, of the view the caller kept. (Not the [`Got`] itself:
+/// a [`View`] is too large to return as an error.)
+#[derive(Clone, Copy)]
+enum Unmade {
+    Direct,
+    Refused,
+}
+
+impl Unmade {
+    /// The list's entry, of `view`.
+    fn got(self, view: View) -> Got {
+        match self {
+            Unmade::Direct => Got::Direct(view),
+            Unmade::Refused => Got::Refused(view),
+        }
+    }
+}
+
 /// The entry of a table's list for record `r` (no constant buffer view:
 /// those are the draw's): its staged view, found or made now, for the list
 /// `live`, which is live ([`Live::begin`]): what it gives stands until that
@@ -1492,9 +1512,9 @@ fn take_kept(i: u32, generation: u32) -> Got {
     if is_other(&view) {
         return Got::Other(view);
     }
-    let kept = match make_kept(view, u64::from(generation) << 32 | u64::from(i)) {
+    let kept = match make_kept(&view, u64::from(generation) << 32 | u64::from(i)) {
         Ok(kept) => kept,
-        Err(got) => return got,
+        Err(unmade) => return unmade.got(view),
     };
     let mut flags = 0;
     if super::host::is_texture_view(&kept.view) {
@@ -1572,9 +1592,9 @@ fn take_entry(r: &Record, make: bool) -> Got {
         count(N::Gone);
         return Got::Gone;
     };
-    let kept = match make_kept(view, words) {
+    let kept = match make_kept(&view, words) {
         Ok(kept) => kept,
-        Err(got) => return got,
+        Err(unmade) => return unmade.got(view),
     };
     let mut flags = 0;
     if super::host::is_texture_view(&kept.view) {
@@ -1647,14 +1667,14 @@ fn take_placed(i: u32, generation: u32, make: bool) -> Got {
         if !matches!(&view, View::Placed(_, resource, _) if resource[0] == BUFFER) {
             return None;
         }
-        Some(match m.frame(heap, view, range) {
+        Some(match m.frame(heap, &view, range) {
             Ok((framed, _)) => {
                 count(N::FallbackMade);
                 let taken = Taken::framed(Arc::as_ptr(&framed), Found::Fallback, true);
                 m.fallback.insert(key, framed);
                 Got::Staged(taken)
             }
-            Err(got) => got,
+            Err(unmade) => unmade.got(view),
         })
     });
     if let Some(got) = framed {
@@ -1687,7 +1707,7 @@ fn take_placed(i: u32, generation: u32, make: bool) -> Got {
         count(N::Gone);
         return Got::Gone;
     };
-    match make_kept(view, key) {
+    match make_kept(&view, key) {
         Ok(kept) => {
             if let Some((start, end)) = kept.range {
                 let mut ranged = RANGED_PLACED.lock().unwrap_or_else(|e| e.into_inner());
@@ -1717,26 +1737,25 @@ fn take_placed(i: u32, generation: u32, make: bool) -> Got {
             }
             Got::Staged(Taken::kept(&kept, Found::Fallback, true))
         }
-        Err(got) => got,
+        Err(unmade) => unmade.got(view),
     }
 }
 
 /// Makes `view`'s host view in a staging slot, as a kept view of record
 /// words `key`; what the list's entry is instead if it cannot.
-#[allow(clippy::result_large_err)] // `Got` hands the view back by value; a box would allocate
-fn make_kept(view: View, key: u64) -> Result<Arc<Kept>, Got> {
+fn make_kept(view: &View, key: u64) -> Result<Arc<Kept>, Unmade> {
     let Some(heap) = heap() else {
         count(N::Direct);
-        return Err(Got::Direct(view));
+        return Err(Unmade::Direct);
     };
     let Some(slot) = with_mine(|m| m.slot(heap)) else {
         count(N::Direct);
-        return Err(Got::Direct(view));
+        return Err(Unmade::Direct);
     };
     let at = cpu(heap, slot);
     // Before the making: a change it does not see comes after.
     let stamp = SEQ.load(SeqCst);
-    let null = of_nothing(&view);
+    let null = of_nothing(view);
     #[cfg(feature = "diagnostics")]
     {
         crate::nullviews::clear();
@@ -1744,7 +1763,7 @@ fn make_kept(view: View, key: u64) -> Result<Arc<Kept>, Got> {
     }
     // With the bytes its raw view begins early by, for the slot's entry in
     // the heap's table of shifts.
-    let resource = match super::host::make(&view, at) {
+    let resource = match super::host::make(view, at) {
         Some((resource, shift)) => {
             super::host::write_shift(heap.shifts.as_deref(), heap.base + slot, shift);
             #[cfg(feature = "diagnostics")]
@@ -1756,19 +1775,19 @@ fn make_kept(view: View, key: u64) -> Result<Arc<Kept>, Got> {
         // The title's own null view: the host's null view of its kind,
         // staged like any other.
         None if null => {
-            super::host::null_for(&view, at);
+            super::host::null_for(view, at);
             super::host::write_shift(heap.shifts.as_deref(), heap.base + slot, 0);
             None
         }
         None => {
             with_mine(|m| m.slots.push(slot));
-            count(N::Refused + refused_kind(&view));
-            return Err(Got::Refused(view));
+            count(N::Refused + refused_kind(view));
+            return Err(Unmade::Refused);
         }
     };
-    let range = range(&view);
+    let range = range(view);
     let placed = matches!(view, View::Placed(..));
-    let buffer = range.is_some() && !matches!(&view, View::Placed(false, resource, _) if resource[0] != BUFFER);
+    let buffer = range.is_some() && !matches!(view, View::Placed(false, resource, _) if resource[0] != BUFFER);
     if null {
         count(N::Nulls);
     } else {
@@ -1796,7 +1815,7 @@ fn make_kept(view: View, key: u64) -> Result<Arc<Kept>, Got> {
     // for a view that begins past its buffer's end, found by its own
     // range).
     let resolved = match range {
-        Some((start, end)) if buffer => super::host::buffer_copy_by(&view)
+        Some((start, end)) if buffer => super::host::buffer_copy_by(view)
             .filter(|(_, (at, len))| *at >= start && at.saturating_add((*len).max(1)) <= end)
             .map(|((copy, at, len), _)| (copy.shared(), at, len)),
         _ => None,
@@ -1806,7 +1825,7 @@ fn make_kept(view: View, key: u64) -> Result<Arc<Kept>, Got> {
     // host copy): kept if it holds no host resource but the one the view's
     // own holds.
     let shows = resource.as_ref().map(windows::core::Interface::as_raw);
-    let texture = if buffer || null { None } else { super::host::texture_use(&view) };
+    let texture = if buffer || null { None } else { super::host::texture_use(view) };
     let texture = texture.filter(|t| {
         t.side.twin.is_none()
             && t.side.copy.as_ref().is_none_or(|c| Some(windows::core::Interface::as_raw(&c.texture)) == shows)
@@ -1820,7 +1839,7 @@ fn make_kept(view: View, key: u64) -> Result<Arc<Kept>, Got> {
     };
     Ok(Arc::new(Kept {
         staged,
-        view,
+        view: view.clone(),
         key,
         range,
         stamp,
@@ -1888,7 +1907,7 @@ pub(crate) fn carry(view: &View, i: u32, generation: u32) -> [u32; 5] {
         if !within(&m.heap, range.0, range.1) {
             return [0; 5];
         }
-        let Ok((framed, position)) = m.frame(heap, view.clone(), range) else {
+        let Ok((framed, position)) = m.frame(heap, view, range) else {
             return [0; 5];
         };
         count(N::Carried);
@@ -1977,11 +1996,10 @@ impl Mine {
     /// Makes `view`, a placed buffer view of per-frame memory `range`, in a
     /// slot of the thread's set: it and its place in the set; what the
     /// list's entry is instead if it cannot.
-    #[allow(clippy::result_large_err)] // `Got` hands the view back by value; a box would allocate
-    fn frame(&mut self, heap: &Heap, view: View, range: (u64, u64)) -> Result<(Arc<Framed>, u32), Got> {
+    fn frame(&mut self, heap: &Heap, view: &View, range: (u64, u64)) -> Result<(Arc<Framed>, u32), Unmade> {
         let Some(slot) = self.slot(heap) else {
             count(N::Direct);
-            return Err(Got::Direct(view));
+            return Err(Unmade::Direct);
         };
         // Before the making: a change it does not see comes after.
         let stamp = SEQ.load(SeqCst);
@@ -1990,10 +2008,10 @@ impl Mine {
             crate::nullviews::clear();
             crate::nullviews::path(crate::nullviews::PATH_LIST);
         }
-        let Some((resource, shift)) = super::host::make(&view, cpu(heap, slot)) else {
+        let Some((resource, shift)) = super::host::make(view, cpu(heap, slot)) else {
             self.slots.push(slot);
-            count(N::Refused + refused_kind(&view));
-            return Err(Got::Refused(view));
+            count(N::Refused + refused_kind(view));
+            return Err(Unmade::Refused);
         };
         super::host::write_shift(heap.shifts.as_deref(), heap.base + slot, shift);
         #[cfg(feature = "diagnostics")]
@@ -2006,11 +2024,11 @@ impl Mine {
             drawstat::add(drawstat::FINDS + drawstat::FIND_KINDS - 1, 1);
         }
         // As for a kept view ([`make_kept`]).
-        let resolved = super::host::buffer_copy_by(&view)
+        let resolved = super::host::buffer_copy_by(view)
             .filter(|(_, (at, len))| *at >= range.0 && at.saturating_add((*len).max(1)) <= range.1)
             .map(|((copy, at, len), _)| (copy.shared(), at, len));
         let framed = Framed {
-            view,
+            view: view.clone(),
             slot,
             index: heap.base + slot,
             range,

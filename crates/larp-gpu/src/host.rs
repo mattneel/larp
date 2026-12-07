@@ -4791,11 +4791,11 @@ fn ranges_meet(ranges: &[(usize, usize)], other: &[(usize, usize)]) -> bool {
     other.iter().any(|&(from, to)| touches(ranges, from, to))
 }
 
-/// One thing in the line of what waits for the card, in order. (A few
-/// dozen in the line at most: the flights' size is not worth a box.)
-#[allow(clippy::large_enum_variant)]
+/// One thing in the line of what waits for the card, in order. The flight
+/// is boxed to keep the line's entries small; with a few dozen in the line
+/// at most, that many allocations is the accepted cost.
 enum Late {
-    Run(Flight),
+    Run(Box<Flight>),
     /// A bottom-of-pipe write of the flight before it: address, what,
     /// bytes, and the value of the flight's host queue fence from which the
     /// card has run everything before the write ([`Sent`]'s `writes`).
@@ -8838,7 +8838,7 @@ impl Host {
             let flights: Vec<&Flight> = items
                 .iter()
                 .filter_map(|l| match l {
-                    Late::Run(flight) => Some(flight),
+                    Late::Run(flight) => Some(&**flight),
                     _ => None,
                 })
                 .collect();
@@ -8895,7 +8895,8 @@ impl Host {
         let mut landed = Vec::new();
         for item in items {
             match item {
-                Late::Run(mut flight) => {
+                Late::Run(flight) => {
+                    let mut flight = *flight;
                     last = flight.number;
                     for (run, &i) in flight.order.iter().enumerate() {
                         crate::cardzones::layers_landed(&mut flight.layers, run, flight.sent_at);
@@ -9524,7 +9525,7 @@ impl Host {
             );
             in_air_changed(written, by_copy);
             *flying += order.len();
-            items.push(Late::Run(Flight {
+            items.push(Late::Run(Box::new(Flight {
                 number: sent.number,
                 queue: sent.queue,
                 fence: sent.fence,
@@ -9537,7 +9538,7 @@ impl Host {
                 touch: sent.touch,
                 layers: sent.layers,
                 sent_at: sent.sent_at,
-            }));
+            })));
             items.extend(sent.writes.into_iter().map(|(at, what, bytes, mark)| Late::Write(at, what, bytes, mark)));
             *flying >= LATE_MOST
         };
@@ -9607,7 +9608,7 @@ impl Host {
             );
             in_air_changed(written, by_copy);
             *flying += 1;
-            items.push(Late::Run(Flight {
+            items.push(Late::Run(Box::new(Flight {
                 number,
                 queue: sent.queue,
                 fence: sent.fence,
@@ -9620,7 +9621,7 @@ impl Host {
                 touch: sent.touch,
                 layers: sent.layers,
                 sent_at: sent.sent_at,
-            }));
+            })));
             items.extend(sent.writes.into_iter().map(|(at, what, bytes, mark)| Late::Write(at, what, bytes, mark)));
         }
         LATE_STATS[0].fetch_add(1, Ordering::Relaxed);
@@ -12674,7 +12675,7 @@ fn flights_of(line: &Line) -> Vec<&Flight> {
     line.line
         .iter()
         .filter_map(|l| match l {
-            Late::Run(flight) => Some(flight),
+            Late::Run(flight) => Some(&**flight),
             _ => None,
         })
         .collect()

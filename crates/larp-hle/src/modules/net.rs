@@ -248,7 +248,6 @@ pub(crate) extern "system" fn WSAConnect(
     )
 }
 
-#[allow(clippy::too_many_arguments)] // ws2_32 export: the signature is fixed by the Win32 ABI
 pub(crate) extern "system" fn WSAConnectByNameA(
     s: Socket,
     node: *const c_char,
@@ -268,7 +267,6 @@ pub(crate) extern "system" fn WSAConnectByNameA(
     )
 }
 
-#[allow(clippy::too_many_arguments)] // ws2_32 export: the signature is fixed by the Win32 ABI
 pub(crate) extern "system" fn WSAConnectByNameW(
     s: Socket,
     node: *const u16,
@@ -297,7 +295,6 @@ struct SocketAddress {
 }
 
 /// Every candidate must be loopback.
-#[allow(clippy::too_many_arguments)] // ws2_32 export: the signature is fixed by the Win32 ABI
 pub(crate) extern "system" fn WSAConnectByList(
     s: Socket,
     list: *const u8,
@@ -326,7 +323,6 @@ pub(crate) extern "system" fn WSAConnectByList(
     )
 }
 
-#[allow(clippy::too_many_arguments)] // ws2_32 export: the signature is fixed by the Win32 ABI
 pub(crate) extern "system" fn WSAJoinLeaf(
     s: Socket,
     name: *const u8,
@@ -403,7 +399,6 @@ extern "system" fn connect_ex(
 /// The `ConnectEx` and `WSASendMsg` pointers it hands out are ours; the
 /// multi-pointer query (Registered I/O, whose `RIOSendEx` takes any
 /// address) is refused as by an old system. Other controls pass through.
-#[allow(clippy::too_many_arguments)] // ws2_32 export: the signature is fixed by the Win32 ABI
 pub(crate) extern "system" fn WSAIoctl(
     s: Socket,
     code: u32,
@@ -456,7 +451,6 @@ pub(crate) extern "system" fn sendto(
     )
 }
 
-#[allow(clippy::too_many_arguments)] // ws2_32 export: the signature is fixed by the Win32 ABI
 pub(crate) extern "system" fn WSASendTo(
     s: Socket,
     buffers: *const c_void,
@@ -569,7 +563,6 @@ pub(crate) extern "system" fn GetAddrInfoW(
     )
 }
 
-#[allow(clippy::too_many_arguments)] // ws2_32 export: the signature is fixed by the Win32 ABI
 pub(crate) extern "system" fn GetAddrInfoExA(
     name: *const c_char,
     service: *const c_char,
@@ -590,7 +583,6 @@ pub(crate) extern "system" fn GetAddrInfoExA(
     )
 }
 
-#[allow(clippy::too_many_arguments)] // ws2_32 export: the signature is fixed by the Win32 ABI
 pub(crate) extern "system" fn GetAddrInfoExW(
     name: *const u16,
     service: *const u16,

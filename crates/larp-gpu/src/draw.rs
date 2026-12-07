@@ -450,8 +450,7 @@ pub(crate) struct State {
     persistent: crate::host::FastMap<u32, Box<Built>>,
     /// Recycled [`Built`] allocations for [`State::persistent`], capped so
     /// idle lists do not retain per-table scratch buffers indefinitely.
-    #[allow(clippy::vec_box)] // the pool recycles the boxes `persistent` holds
-    built_pool: Vec<Box<Built>>,
+    built_pool: BuiltPool,
     /// What stands in a list's place while [`State::stand`] has it: a list
     /// is taken out and put back by its pointer, at every bind of a table.
     lent: Option<Box<Built>>,
@@ -835,9 +834,7 @@ impl State {
         self.table_slots.iter_mut().flatten().for_each(|s| s.built.reuse());
         for (_, mut b) in self.persistent.drain() {
             b.reuse();
-            if self.built_pool.len() < BUILT_POOL_MOST {
-                self.built_pool.push(b);
-            }
+            self.built_pool.put(b);
         }
         crate::host::Reuse::reuse(&mut self.persistent);
         self.singles.1.clear();
@@ -1021,6 +1018,26 @@ fn reuse_built_vec<T>(v: &mut Vec<T>) {
         *v = Vec::new();
     } else {
         v.clear();
+    }
+}
+
+/// Recycled [`Built`] allocations, at most [`BUILT_POOL_MOST`]: the filled
+/// slots are always a prefix, taken from and put back at its end.
+#[derive(Default)]
+struct BuiltPool([Option<Box<Built>>; BUILT_POOL_MOST]);
+
+impl BuiltPool {
+    /// The allocation put back last, or a new one when there is none.
+    fn take(&mut self) -> Box<Built> {
+        self.0.iter_mut().rev().find_map(Option::take).unwrap_or_default()
+    }
+
+    /// Keeps `b` for a later [`BuiltPool::take`]; dropped when the pool is
+    /// full.
+    fn put(&mut self, b: Box<Built>) {
+        if let Some(slot) = self.0.iter_mut().find(|s| s.is_none()) {
+            *slot = Some(b);
+        }
     }
 }
 
@@ -2221,9 +2238,7 @@ impl State {
         table_slots.iter_mut().flatten().for_each(SlotTable::forget);
         for (_, mut b) in persistent.drain() {
             b.reuse();
-            if built_pool.len() < BUILT_POOL_MOST {
-                built_pool.push(b);
-            }
+            built_pool.put(b);
         }
         persistent.reuse();
         if let Some(b) = lent.as_mut() {
@@ -5712,7 +5727,7 @@ impl State {
             At::Slot(slot) => &mut self.table_slots[usize::from(compute)][usize::from(slot)].built,
             At::Persistent(i) => {
                 let pool = &mut self.built_pool;
-                self.persistent.entry(i).or_insert_with(|| pool.pop().unwrap_or_default())
+                self.persistent.entry(i).or_insert_with(|| pool.take())
             }
         }
     }

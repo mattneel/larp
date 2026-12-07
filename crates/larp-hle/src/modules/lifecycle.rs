@@ -112,7 +112,6 @@ pub(crate) extern "system" fn UnregisterAppConstrainedChangeNotification(registr
 /// The window procedure a title window had before ours.
 const TITLE_PROC: PCWSTR = w!("larp.wndproc");
 
-#[allow(clippy::too_many_arguments)] // user32 export: the signature is fixed by the Win32 ABI
 pub(crate) extern "system" fn CreateWindowExW(
     ex_style: u32,
     class: PCWSTR,
@@ -139,7 +138,6 @@ pub(crate) extern "system" fn CreateWindowExW(
 }
 
 /// See [`CreateWindowExW`].
-#[allow(clippy::too_many_arguments)] // user32 export: the signature is fixed by the Win32 ABI
 pub(crate) extern "system" fn CreateWindowExA(
     ex_style: u32,
     class: PCSTR,

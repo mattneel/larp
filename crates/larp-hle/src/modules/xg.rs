@@ -406,7 +406,6 @@ extern "system" fn copy_into(
 
 /// `(linear, plane, subresource, sample, tiled base, row pitch, depth
 /// pitch)`.
-#[allow(clippy::too_many_arguments)] // vtable slot 0x48: the signature is fixed by the XG texture computer's ABI
 extern "system" fn copy_from(
     this: This,
     linear: *mut u8,

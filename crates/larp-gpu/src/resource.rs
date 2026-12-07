@@ -2632,7 +2632,6 @@ fn committed(c: Committed<'_>, iid: *const Iid, out: *mut This) -> HRESULT {
 /// copy starts in the common state, as layouts are not tracked. The
 /// castable formats are kept for the host copy (`crate::formatviews`;
 /// the title's calls read pass none: counted, the first said).
-#[allow(clippy::too_many_arguments)] // the device method's signature, fixed by the title's ABI
 pub(crate) extern "system" fn create_committed3(
     _: This,
     heap: *const HeapProperties,

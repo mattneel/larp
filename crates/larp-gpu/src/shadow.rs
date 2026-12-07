@@ -3426,8 +3426,39 @@ struct Kept {
     from: u64,
     until: u64,
     end: u64,
-    #[allow(clippy::redundant_allocation)] // the `Rc` is the thread's own count of the shared copy
-    copy: std::rc::Rc<Arc<Shadow>>,
+    copy: ThreadCopy,
+}
+
+/// The shared copy a [`ThreadCopy`] cell holds; one atomic count per cell,
+/// not per clone.
+struct ThreadCell {
+    shared: Arc<Shadow>,
+}
+
+/// A copy counted on the thread that holds it: the thread's own count over
+/// the copy's shared one, so taking and letting it go write nothing other
+/// threads read ([`Found`]). The cell is what the thread's `Rc` counts;
+/// the shared `Arc` is incremented once when the cell is made.
+pub(crate) struct ThreadCopy(std::rc::Rc<ThreadCell>);
+
+impl ThreadCopy {
+    fn new(shared: Arc<Shadow>) -> Self {
+        ThreadCopy(std::rc::Rc::new(ThreadCell { shared }))
+    }
+}
+
+impl Clone for ThreadCopy {
+    fn clone(&self) -> Self {
+        ThreadCopy(std::rc::Rc::clone(&self.0))
+    }
+}
+
+impl std::ops::Deref for ThreadCopy {
+    type Target = Arc<Shadow>;
+
+    fn deref(&self) -> &Arc<Shadow> {
+        &self.0.shared
+    }
 }
 
 /// A copy [`found`] gives. One a thread's kept answer gives ([`Kept`]) is
@@ -3437,8 +3468,7 @@ struct Kept {
 /// address looked up. [`Found::shared`] takes the copy's own count, for
 /// what outlives the ask or leaves the thread.
 pub(crate) enum Found {
-    #[allow(clippy::redundant_allocation)] // the `Rc` is the thread's own count of the shared copy
-    Kept(std::rc::Rc<Arc<Shadow>>),
+    Kept(ThreadCopy),
     Shared(Arc<Shadow>),
 }
 
@@ -3498,7 +3528,7 @@ pub(crate) fn kept_report(frames: f64) {
 
 /// `f` of the copy a kept answer of the calling thread gives for `[address,
 /// end)`, if one does.
-fn kept<R>(address: u64, end: u64, f: impl FnOnce(&std::rc::Rc<Arc<Shadow>>) -> R) -> Option<R> {
+fn kept<R>(address: u64, end: u64, f: impl FnOnce(&ThreadCopy) -> R) -> Option<R> {
     let opened = OPENED.load(Ordering::Acquire);
     KEPT_ANSWERS.with_borrow(|(kept, _)| {
         kept.iter()
@@ -4042,7 +4072,7 @@ pub(crate) fn found(address: u64, len: u64) -> Option<Found> {
     }
     // The fed heap, asked about by the thread before, the table as it was
     // then: the same copy, with no lock taken.
-    if let Some(copy) = kept(address, end, std::rc::Rc::clone) {
+    if let Some(copy) = kept(address, end, ThreadCopy::clone) {
         #[cfg(feature = "diagnostics")]
         KEPT_ASKS[0].fetch_add(1, Ordering::Relaxed);
         return Some(Found::Kept(copy));
@@ -4483,7 +4513,7 @@ fn lookup(address: u64, len: u64, end: u64) -> Option<Arc<Shadow>> {
                         from,
                         until,
                         end: entry.end,
-                        copy: std::rc::Rc::new(shadow.clone()),
+                        copy: ThreadCopy::new(shadow.clone()),
                     });
                 }
                 match &entry.object {
