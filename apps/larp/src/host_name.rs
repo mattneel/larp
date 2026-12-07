@@ -66,7 +66,7 @@ fn rename_main_module(_name: &str) -> Option<()> {
 
 /// Keeps the main module under `LARP_HOST_NAME` until dropped (see `apply`).
 pub struct Guard {
-    /// Held for its `Drop`, which restores the names.
+    /// Held for its drop, which restores the main module's name.
     #[cfg(windows)]
     _renamed: Option<imp::Renamed>,
     name: Option<String>,

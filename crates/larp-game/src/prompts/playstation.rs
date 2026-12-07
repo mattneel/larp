@@ -503,7 +503,6 @@ fn lettering(
 }
 
 // Every point lies near the title's own icons, so the conversion keeps it.
-#[expect(clippy::cast_possible_truncation, reason = "a position near one icon")]
 fn rounded(contours: &[Contour<Twips>]) -> Vec<Contour> {
     contours
         .iter()

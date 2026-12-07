@@ -76,7 +76,7 @@ fn contended_reader_retries_until_the_record_is_published() {
         assert_eq!(
             step,
             Step::Slept {
-                spins: 32,
+                spins: super::READ_SPINS,
                 duration: Duration::from_millis(1)
             }
         );
