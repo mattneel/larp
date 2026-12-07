@@ -1402,9 +1402,8 @@ pub(crate) fn log_removal_context() {
             return;
         }
     };
-    let flights = flights_of(&line);
-    if !flights.is_empty() {
-        say_flights(&flights, "in the line at the removal", 0, true);
+    if !line.flights.is_empty() {
+        say_flights(&line.flights, "in the line at the removal", 0, true);
     }
 }
 
@@ -4208,15 +4207,13 @@ fn inflight_tickets_landed(plans: &[&CardPlan]) {
     }
 }
 
-/// Of the line's things in order (a flight: its host queue and the value
-/// signalled on that queue's fence behind it; a write or a signal behind a
-/// flight: `None`): how many, from the front, can be landed when the card
-/// has reached `completed` on each queue's fence: everything ahead of the
-/// first flight it has not run. A later flight never lands before an
-/// earlier one, whichever queue each ran on, and what follows a flight (its
-/// bottom-of-pipe writes, signals) never before the flight.
-fn landable(line: &[Option<(usize, u64)>], completed: [u64; 2]) -> usize {
-    line.iter().position(|f| f.is_some_and(|(q, f)| f > completed[q])).unwrap_or(line.len())
+/// Of the line's flights in order (each: its host queue and the value
+/// signalled on that queue's fence behind it): how many, from the front,
+/// can be landed when the card has reached `completed` on each queue's
+/// fence: those ahead of the first it has not run. A later flight never
+/// lands before an earlier one, whichever queue each ran on.
+fn landable(flights: impl Iterator<Item = (usize, u64)>, completed: [u64; 2]) -> usize {
+    flights.take_while(|&(queue, fence)| fence <= completed[queue]).count()
 }
 
 /// For one plan of copies in the card's memory, with [`late`]: `flags`
@@ -4406,15 +4403,14 @@ fn release(flight: &Flight) {
         }
         let line = line();
         for (shadow, range) in open {
-            let held = line.line.iter().find_map(|item| match item {
-                Late::Run(f)
-                    if f.back.iter().any(|(s, r)| std::sync::Arc::ptr_eq(s, shadow) && r.contains(&range))
-                        || f.closed.iter().any(|(s, r, _)| std::sync::Arc::ptr_eq(s, shadow) && r.contains(&range)) =>
-                {
-                    Some(f.number)
-                }
-                _ => None,
-            });
+            let held = line
+                .flights
+                .iter()
+                .find(|f| {
+                    f.back.iter().any(|(s, r)| std::sync::Arc::ptr_eq(s, shadow) && r.contains(&range))
+                        || f.closed.iter().any(|(s, r, _)| std::sync::Arc::ptr_eq(s, shadow) && r.contains(&range))
+                })
+                .map(|f| f.number);
             if let Some(later) = held {
                 let number = flight.number;
                 crate::shadow::race(0, || format!("flight {number} released {range:x?}, which flight {later} in the air declared"));
@@ -4467,6 +4463,9 @@ struct Flight {
     back: Vec<Declared>,
     closed: Vec<Closed>,
     backs: Vec<(usize, usize)>,
+    /// As [`Sent`]'s: done once the flight has landed, behind its
+    /// read-backs.
+    writes: Vec<(usize, crate::queue::Written, usize, u64)>,
     /// As [`Sent`]'s.
     touch: Option<FlightTouch>,
     /// As [`Sent`]'s, landed with its lists.
@@ -4791,21 +4790,31 @@ fn ranges_meet(ranges: &[(usize, usize)], other: &[(usize, usize)]) -> bool {
     other.iter().any(|&(from, to)| touches(ranges, from, to))
 }
 
-/// One thing in the line of what waits for the card, in order. The flight
-/// is boxed to keep the line's entries small; with a few dozen in the line
-/// at most, that many allocations is the accepted cost.
-enum Late {
-    Run(Box<Flight>),
-    /// A bottom-of-pipe write of the flight before it: address, what,
-    /// bytes, and the value of the flight's host queue fence from which the
-    /// card has run everything before the write ([`Sent`]'s `writes`).
-    Write(usize, crate::queue::Written, usize, u64),
-    /// A fence (its address) signalled behind the flights before it.
-    Signal(usize, u64),
+/// A fence signalled on a queue while flights were in the air
+/// ([`late_signal`]), to be set once they have landed.
+#[derive(Clone, Copy)]
+struct Signal {
+    /// The number of the last flight in the line when it was signalled:
+    /// the fence is set when that flight has landed, behind the flight's
+    /// bottom-of-pipe writes. 0: no flight was in the line (a settle was
+    /// under way), and the fence is set as soon as the relay takes it.
+    behind: u64,
+    /// The fence's address, and the value to set.
+    fence: usize,
+    value: u64,
 }
 
+/// The line of what waits for the card. Flights and the fence signals
+/// behind them are kept apart, each in its own order, so neither a signal
+/// nor a bottom-of-pipe write takes a flight's room in it: a signal names
+/// the flight it stands behind, and a flight keeps its own writes.
 struct Line {
-    line: Vec<Late>,
+    /// The flights in the air, oldest first. Their numbers rise: each
+    /// joins under the submission lock that numbered it.
+    flights: Vec<Flight>,
+    /// The fence signals behind them, in the order they were made, which
+    /// is the order of the flights they stand behind.
+    signals: Vec<Signal>,
     /// The title memory the flights' shaders and read-backs may write
     /// (address, end), in order and joined.
     written: Vec<(usize, usize)>,
@@ -4825,12 +4834,12 @@ struct Line {
     /// waits for. Only the relay adds to it, once the card has run them.
     landed: Vec<(std::time::Instant, Vec<crate::list::Detached>, Vec<usize>)>,
     /// With [`late`]: the bottom-of-pipe writes of the flights being
-    /// landed (taken out of `line`, not done yet), for [`late_met`].
+    /// landed (taken out of `flights`, not done yet), for [`late_met`].
     in_hand: Vec<(usize, crate::queue::Written, usize)>,
 }
 
 // Bottom-of-pipe writes still in flight or being landed (labels, fence
-// values: `Late::Write`) do not hold back a submission whose CPU-side
+// values: a [`Flight`]'s `writes`) do not hold back a submission whose CPU-side
 // reads touch them: 18-34 such writes are in the air each frame, and if
 // one sits inside a range refreshed every submission (the frame heap,
 // say) nearly every submission would wait; where they lie has not been
@@ -4840,21 +4849,175 @@ struct Line {
 // into; touched under the lock.
 unsafe impl Send for Line {}
 
-static LINE: Mutex<Line> = Mutex::new(Line {
-    line: Vec::new(),
-    written: Vec::new(),
-    by_copy: Vec::new(),
-    lists: 0,
-    settling: false,
-    poke: false,
-    landed: Vec::new(),
-    in_hand: Vec::new(),
-});
+static LINE: Mutex<Line> = Mutex::new(Line::new());
 /// Told when a flight joins [`LINE`] or it is poked.
 static LINE_MOVED: std::sync::Condvar = std::sync::Condvar::new();
 
 fn line() -> std::sync::MutexGuard<'static, Line> {
     LINE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl Line {
+    const fn new() -> Line {
+        Line {
+            flights: Vec::new(),
+            signals: Vec::new(),
+            written: Vec::new(),
+            by_copy: Vec::new(),
+            lists: 0,
+            settling: false,
+            poke: false,
+            landed: Vec::new(),
+            in_hand: Vec::new(),
+        }
+    }
+
+    /// Whether nothing waits for the card: no flight, and no fence signal
+    /// left behind one that is being landed.
+    fn is_empty(&self) -> bool {
+        self.flights.is_empty() && self.signals.is_empty()
+    }
+
+    /// Puts a fence signal behind the flights in the line.
+    fn signal(&mut self, fence: usize, value: u64) {
+        let behind = self.flights.last().map_or(0, |f| f.number);
+        self.signals.push(Signal { behind, fence, value });
+    }
+
+    /// Takes into `taken` (empty: each landing leaves it so) what can be
+    /// landed when the card has reached `completed` on each queue's fence:
+    /// the flights ahead of the first it has not run ([`landable`]), their
+    /// bottom-of-pipe writes noted as in hand, and the fence signals behind
+    /// them or behind none. Whether there was anything; if so the line is
+    /// settling until the landing is done ([`Host::relay_land`]).
+    fn take(&mut self, completed: [u64; 2], taken: &mut Taken) -> bool {
+        let flights = landable(self.flights.iter().map(|f| (f.queue, f.fence)), completed);
+        let last = self.flights[..flights].last().map_or(0, |f| f.number);
+        taken.signals.extend(signals_behind(&mut self.signals, last));
+        if flights == 0 && taken.signals.is_empty() {
+            return false;
+        }
+        self.settling = true;
+        self.in_hand.clear();
+        self.in_hand.extend(
+            self.flights[..flights]
+                .iter()
+                .flat_map(|f| f.writes.iter().map(|&(at, what, bytes, _)| (at, what, bytes))),
+        );
+        taken.flights.extend(self.flights.drain(..flights));
+        true
+    }
+}
+
+/// What the relay has taken from the front of the line to land
+/// ([`Line::take`]): flights the card has run, oldest first, and the fence
+/// signals to set with them. The relay thread's own, emptied by each
+/// landing and filled again by the next: once grown, it is not allocated
+/// again.
+#[derive(Default)]
+struct Taken {
+    flights: Vec<Flight>,
+    signals: Vec<Signal>,
+}
+
+/// Takes from the front of `signals` (in the order they were made) those
+/// that stand behind flight `number` or an earlier one; 0: those behind no
+/// flight.
+fn signals_behind(signals: &mut Vec<Signal>, number: u64) -> std::vec::Drain<'_, Signal> {
+    let due = signals.iter().take_while(|s| s.behind <= number).count();
+    signals.drain(..due)
+}
+
+#[cfg(test)]
+mod line_tests {
+    use super::*;
+
+    fn flight(number: u64, queue: usize, fence: u64, writes: &[usize]) -> Flight {
+        Flight {
+            number,
+            queue,
+            fence,
+            lists: Vec::new(),
+            order: Vec::new(),
+            card: None,
+            back: Vec::new(),
+            closed: Vec::new(),
+            backs: Vec::new(),
+            writes: writes.iter().map(|&at| (at, crate::queue::Written::Value(number), 8, fence)).collect(),
+            touch: None,
+            layers: Vec::new(),
+            sent_at: Default::default(),
+        }
+    }
+
+    fn fences(signals: impl IntoIterator<Item = Signal>) -> Vec<usize> {
+        signals.into_iter().map(|s| s.fence).collect()
+    }
+
+    fn numbers(flights: &[Flight]) -> Vec<u64> {
+        flights.iter().map(|f| f.number).collect()
+    }
+
+    fn in_hand(line: &Line) -> Vec<usize> {
+        line.in_hand.iter().map(|w| w.0).collect()
+    }
+
+    #[test]
+    fn a_later_flight_never_lands_before_an_earlier_one() {
+        // The first flight's queue has not reached it; the other queue has
+        // run the second.
+        assert_eq!(landable([(0, 5), (1, 3)].into_iter(), [4, 9]), 0);
+        assert_eq!(landable([(1, 3), (0, 5), (1, 4)].into_iter(), [4, 9]), 1);
+        assert_eq!(landable([(0, 5), (1, 3)].into_iter(), [5, 3]), 2);
+    }
+
+    #[test]
+    fn a_signal_lands_behind_the_flight_it_followed() {
+        let mut line = Line::new();
+        let mut taken = Taken::default();
+        // Behind a settle under way: no flight is in the line.
+        line.signal(0xA0, 1);
+        line.flights.push(flight(7, 0, 10, &[0x100]));
+        line.signal(0xA1, 2);
+        line.flights.push(flight(8, 1, 3, &[0x200, 0x208]));
+        line.signal(0xA2, 3);
+        line.signal(0xA3, 4);
+        line.flights.push(flight(9, 0, 11, &[]));
+        line.signal(0xA4, 5);
+
+        // The card has run no flight: only the signal ahead of them all.
+        assert!(line.take([9, 2], &mut taken));
+        assert!(taken.flights.is_empty());
+        assert_eq!(fences(taken.signals.drain(..)), [0xA0]);
+        assert!(line.settling && in_hand(&line).is_empty());
+        line.settling = false;
+
+        // Flight 8 has run on its queue, but stands behind flight 7.
+        assert!(!line.take([9, 3], &mut taken));
+        assert!(!line.settling && taken.flights.is_empty() && taken.signals.is_empty());
+
+        // Flights 7 and 8 have run, 9 has not: it keeps its signal.
+        assert!(line.take([10, 3], &mut taken));
+        assert_eq!(numbers(&taken.flights), [7, 8]);
+        assert_eq!(in_hand(&line), [0x100, 0x200, 0x208]);
+        assert_eq!(numbers(&line.flights), [9]);
+        assert_eq!(fences(line.signals.iter().copied()), [0xA4]);
+        // As the landing sets them: none ahead, then each flight's own.
+        assert_eq!(signals_behind(&mut taken.signals, 0).count(), 0);
+        assert_eq!(fences(signals_behind(&mut taken.signals, 7)), [0xA1]);
+        assert_eq!(fences(signals_behind(&mut taken.signals, 8)), [0xA2, 0xA3]);
+        assert!(taken.signals.is_empty());
+        taken.flights.clear();
+        line.settling = false;
+
+        // One made now goes behind flight 9, after the one already there.
+        line.signal(0xA5, 6);
+        assert!(line.take([11, 3], &mut taken));
+        assert_eq!(numbers(&taken.flights), [9]);
+        assert!(in_hand(&line).is_empty());
+        assert_eq!(fences(signals_behind(&mut taken.signals, 9)), [0xA4, 0xA5]);
+        assert!(line.is_empty());
+    }
 }
 
 /// Why flights were settled ([`LATE_STATS`]' places from 2 on).
@@ -4936,7 +5099,7 @@ struct ReadSettle {
 #[cfg(feature = "diagnostics")]
 impl ReadSettle {
     fn flying() -> u64 {
-        line().line.iter().filter(|l| matches!(l, Late::Run(_))).count() as u64
+        line().flights.len() as u64
     }
 
     fn begin(runs: &[&HostList]) -> Self {
@@ -5253,14 +5416,12 @@ fn plan_card_order(runs: &[&HostList]) {
             return;
         }
         let mut owners: Vec<(usize, Arc<crate::shadow::Shadow>)> = Vec::new();
-        for item in &line.line {
-            if let Late::Run(flight) = item {
-                // (Closed ranges count as the copy's they came from.)
-                for shadow in flight.back.iter().map(|(s, _)| s).chain(flight.closed.iter().map(|(_, _, from)| from)) {
-                    let key = Arc::as_ptr(shadow) as usize;
-                    if !owners.iter().any(|o| o.0 == key) {
-                        owners.push((key, shadow.clone()));
-                    }
+        for flight in &line.flights {
+            // (Closed ranges count as the copy's they came from.)
+            for shadow in flight.back.iter().map(|(s, _)| s).chain(flight.closed.iter().map(|(_, _, from)| from)) {
+                let key = Arc::as_ptr(shadow) as usize;
+                if !owners.iter().any(|o| o.0 == key) {
+                    owners.push((key, shadow.clone()));
                 }
             }
         }
@@ -5699,7 +5860,7 @@ fn flying() -> bool {
     }
     let line = line();
     // (With the relay: also while flights are being landed.)
-    line.settling || line.line.iter().any(|l| matches!(l, Late::Run(_)))
+    line.settling || !line.flights.is_empty()
 }
 
 /// With flights in the air ([`late`]): why `runs` cannot be prepared
@@ -5863,10 +6024,10 @@ pub(crate) fn late_signal(fence: usize, value: u64) -> bool {
         return false;
     }
     let mut line = line();
-    if line.line.is_empty() && !line.settling {
+    if line.is_empty() && !line.settling {
         return false;
     }
-    line.line.push(Late::Signal(fence, value));
+    line.signal(fence, value);
     LATE_STATS[14].fetch_add(1, Ordering::Relaxed);
     drop(line);
     // A signal alone (behind a settle under way) has no flight to wake
@@ -5891,7 +6052,7 @@ pub(crate) fn late_met(wait: &crate::list::ValueWait) -> Option<[u64; 2]> {
     let (address, bytes) = wait.place();
     {
         let line = line();
-        if line.line.is_empty() && line.in_hand.is_empty() {
+        if line.is_empty() && line.in_hand.is_empty() {
             return None;
         }
         let mut unsure = touches(&line.written, address, address + bytes);
@@ -5901,15 +6062,11 @@ pub(crate) fn late_met(wait: &crate::list::ValueWait) -> Option<[u64; 2]> {
         // of the flight's host queue fence signalled behind the list that
         // holds it, which is the flight's own fence unless that list ends
         // at the write.
-        let mut flight = None;
-        let writes = line.in_hand.iter().map(|(at, what, n)| (None, at, what, n)).chain(line.line.iter().filter_map(|item| match item {
-            Late::Run(f) => {
-                flight = Some((f.queue, f.fence));
-                None
-            }
-            Late::Write(at, what, n, mark) => Some((flight.map(|(q, f)| (q, f, *mark)), at, what, n)),
-            Late::Signal(..) => None,
-        }));
+        let writes = line.in_hand.iter().map(|(at, what, n)| (None, at, what, n)).chain(
+            line.flights
+                .iter()
+                .flat_map(|f| f.writes.iter().map(move |(at, what, n, mark)| (Some((f.queue, f.fence, *mark)), at, what, n))),
+        );
         for (by, at, what, n) in writes {
             if *at >= address + bytes || address >= *at + *n {
                 continue;
@@ -6049,7 +6206,7 @@ fn relay_wait(why: usize, done: impl Fn(&Line) -> bool) {
     }
     LATE_STATS[1].fetch_add(1, Ordering::Relaxed);
     LATE_STATS[why].fetch_add(1, Ordering::Relaxed);
-    if line.line.iter().any(|item| matches!(item, Late::Run(f) if f.queue == crate::queues::COMPUTE)) {
+    if line.flights.iter().any(|f| f.queue == crate::queues::COMPUTE) {
         crate::queues::settled();
     }
     let was_working = working(false);
@@ -6105,45 +6262,28 @@ fn relay_worker() {
         fail(format_args!("no event for the thread that lands submissions sent ahead"));
     };
     let mut fetch: Option<RelayFetch> = None;
+    let mut taken = Taken::default();
     loop {
-        let next = {
+        let unrun = {
             let mut line = line();
             loop {
-                if line.line.is_empty() {
+                if line.is_empty() {
                     let _noted = crate::stall::doing(crate::stall::Doing::Idle, 0);
                     line = RELAY_MOVED.wait(line).unwrap_or_else(|e| e.into_inner());
                     continue;
                 }
-                let fences: Vec<Option<(usize, u64)>> = line
-                    .line
-                    .iter()
-                    .map(|l| match l {
-                        Late::Run(flight) => Some((flight.queue, flight.fence)),
-                        _ => None,
-                    })
-                    .collect();
                 // SAFETY: plain queries.
                 let completed = host.fences.each_ref().map(|f| unsafe { f.GetCompletedValue() });
-                let n = landable(&fences, completed);
-                if n == 0 {
-                    // The first thing is a flight the card has not run.
-                    break Err(fences[0].unwrap_or((crate::queues::GRAPHICS, 0)));
+                if line.take(completed, &mut taken) {
+                    break None;
                 }
-                line.settling = true;
-                let items: Vec<Late> = line.line.drain(..n).collect();
-                line.in_hand = items
-                    .iter()
-                    .filter_map(|l| match l {
-                        Late::Write(at, what, bytes, _) => Some((*at, *what, *bytes)),
-                        _ => None,
-                    })
-                    .collect();
-                break Ok(items);
+                // The first thing is a flight the card has not run.
+                break Some(line.flights.first().map_or((crate::queues::GRAPHICS, 0), |f| (f.queue, f.fence)));
             }
         };
-        match next {
-            Ok(items) => host.relay_land(items, &mut fetch),
-            Err((queue, target)) => {
+        match unrun {
+            None => host.relay_land(&mut taken, &mut fetch),
+            Some((queue, target)) => {
                 let waiting = std::time::Instant::now();
                 // SAFETY: the flight's queue's fence and this thread's event.
                 let waited = unsafe {
@@ -8822,26 +8962,21 @@ impl Host {
         true
     }
 
-    /// [`late`], on the thread that lands flights: `items` are the first
-    /// things of the line, flights the card has run and what follows them.
+    /// [`late`], on the thread that lands flights: `taken` holds the first
+    /// flights of the line, which the card has run, and the fence signals
+    /// to set with them ([`Line::take`]); the landing leaves it empty.
     /// What their shaders wrote goes into title memory (copies in the
     /// card's memory first, then the others, each byte once whichever
     /// flights declared it); then every flight's ranges are done with;
     /// then, in the line's order, each flight's read-backs, its
     /// bottom-of-pipe writes and the fence signals behind it. Title memory
     /// is complete before the title is told anything.
-    fn relay_land(&self, items: Vec<Late>, fetch: &mut Option<RelayFetch>) {
+    fn relay_land(&self, taken: &mut Taken, fetch: &mut Option<RelayFetch>) {
         let _zone = larp_tracy::zone!("relay: land flights");
         let landing = std::time::Instant::now();
         let _phase = crate::vmcalls::enter(crate::vmcalls::Phase::RelayLand);
         {
-            let flights: Vec<&Flight> = items
-                .iter()
-                .filter_map(|l| match l {
-                    Late::Run(flight) => Some(&**flight),
-                    _ => None,
-                })
-                .collect();
+            let flights: &[Flight] = &taken.flights;
             if !flights.is_empty() {
                 // SAFETY: a plain query.
                 if unsafe { self.device.GetDeviceRemovedReason() }.is_err() {
@@ -8852,7 +8987,7 @@ impl Host {
                     // not known here, so all are named. (With the fault
                     // report on, fences stay blocked and the wait for the
                     // first unfinished flight names it, [`wait_card`].)
-                    say_flights(&flights, "landing at the removal", 3, true);
+                    say_flights(flights, "landing at the removal", 3, true);
                     let runs: Vec<&HostList> = flights.iter().flat_map(|f| f.order.iter().map(|&i| f.lists[i].host())).collect();
                     fail(format_args!(
                         "host GPU device removed after {} submissions sent ahead of {} lists{}{}",
@@ -8865,7 +9000,7 @@ impl Host {
                 let plans: Vec<&CardPlan> = flights.iter().filter_map(|f| f.card.as_ref()).collect();
                 self.relay_card_back(&plans, fetch);
                 let mut back: Vec<Declared> = Vec::new();
-                for flight in &flights {
+                for flight in flights {
                     for (shadow, ranges) in &flight.back {
                         match back.iter_mut().find(|(s, _)| std::sync::Arc::ptr_eq(s, shadow)) {
                             Some((_, all)) => {
@@ -8882,7 +9017,7 @@ impl Host {
                 relay_hand_back(&back);
                 // Only now, and flight by flight: a range another flight
                 // in the air declared too stays closed to refreshes.
-                for flight in &flights {
+                for flight in flights {
                     release(flight);
                 }
                 COPY_BACK[0].fetch_add(landing.elapsed().as_micros() as u64, Ordering::Relaxed);
@@ -8890,28 +9025,39 @@ impl Host {
                 RELAY_STATS[1].fetch_add(flights.len() as u64, Ordering::Relaxed);
             }
         }
-        // In the order given: what tells the title the card is done.
+        // In the line's order: what tells the title the card is done.
+        let Taken { flights, signals } = taken;
         let mut last = 0;
         let mut landed = Vec::new();
-        for item in items {
-            match item {
-                Late::Run(flight) => {
-                    let mut flight = *flight;
-                    last = flight.number;
-                    for (run, &i) in flight.order.iter().enumerate() {
-                        crate::cardzones::layers_landed(&mut flight.layers, run, flight.sent_at);
-                        read_backs(flight.lists[i].host());
-                        crate::cardzones::landed(flight.queue, flight.lists[i].host(), flight.sent_at);
-                    }
-                    crate::cardzones::layers_landed(&mut flight.layers, usize::MAX, flight.sent_at);
-                    if let Some(card) = flight.card {
-                        self.card_done(card);
-                    }
-                    landed.push((flight.lists, flight.order));
-                }
-                Late::Write(at, what, bytes, _) => what.write(at as *mut u8, bytes),
-                Late::Signal(fence, value) => crate::fence::set(fence as crate::object::This, value),
+        // The fence signals behind flight `number` (0: behind none).
+        let mut set_behind = |number: u64| {
+            for signal in signals_behind(signals, number) {
+                crate::fence::set(signal.fence as crate::object::This, signal.value);
             }
+        };
+        set_behind(0);
+        for flight in flights.drain(..) {
+            last = flight.number;
+            // Its own landing first; what it still held is let go before
+            // the title is told.
+            let writes = {
+                let mut flight = flight;
+                for (run, &i) in flight.order.iter().enumerate() {
+                    crate::cardzones::layers_landed(&mut flight.layers, run, flight.sent_at);
+                    read_backs(flight.lists[i].host());
+                    crate::cardzones::landed(flight.queue, flight.lists[i].host(), flight.sent_at);
+                }
+                crate::cardzones::layers_landed(&mut flight.layers, usize::MAX, flight.sent_at);
+                if let Some(card) = flight.card {
+                    self.card_done(card);
+                }
+                landed.push((flight.lists, flight.order));
+                flight.writes
+            };
+            for (at, what, bytes, _) in writes {
+                what.write(at as *mut u8, bytes);
+            }
+            set_behind(last);
         }
         if last > 0 {
             FINISHED.store(last, Ordering::Release);
@@ -8921,7 +9067,7 @@ impl Host {
         {
             let mut line = line();
             let Line {
-                line: items,
+                flights: in_air,
                 written,
                 by_copy,
                 lists,
@@ -8944,20 +9090,18 @@ impl Host {
             *lists = 0;
             let mut ranges = Vec::new();
             let mut copy_ranges = Vec::new();
-            for item in items.iter() {
-                if let Late::Run(flight) = item {
-                    *lists += flight.order.len().max(1);
-                    for (shadow, r) in &flight.back {
-                        let owner = std::sync::Arc::as_ptr(shadow) as usize;
-                        ranges.extend(r.iter().copied());
-                        copy_ranges.extend(r.iter().map(|&(a, b)| (owner, a, b)));
-                    }
-                    ranges.extend(flight.backs.iter().copied());
-                    copy_ranges.extend(flight.backs.iter().map(|&(a, b)| (0, a, b)));
-                    for (owner, a, b) in closed_in_line(&flight.closed) {
-                        ranges.push((a, b));
-                        copy_ranges.push((owner, a, b));
-                    }
+            for flight in in_air.iter() {
+                *lists += flight.order.len().max(1);
+                for (shadow, r) in &flight.back {
+                    let owner = std::sync::Arc::as_ptr(shadow) as usize;
+                    ranges.extend(r.iter().copied());
+                    copy_ranges.extend(r.iter().map(|&(a, b)| (owner, a, b)));
+                }
+                ranges.extend(flight.backs.iter().copied());
+                copy_ranges.extend(flight.backs.iter().map(|&(a, b)| (0, a, b)));
+                for (owner, a, b) in closed_in_line(&flight.closed) {
+                    ranges.push((a, b));
+                    copy_ranges.push((owner, a, b));
                 }
             }
             join_ranges(written, ranges);
@@ -9239,12 +9383,10 @@ impl Host {
         }
         let line = line();
         let flights: Vec<(u64, Option<&Touch>)> = line
-            .line
+            .flights
             .iter()
-            .filter_map(|item| match item {
-                Late::Run(flight) if flight.queue == of && flight.fence > floor => Some((flight.fence, flight.touch_ref())),
-                _ => None,
-            })
+            .filter(|flight| flight.queue == of && flight.fence > floor)
+            .map(|flight| (flight.fence, flight.touch_ref()))
             .collect();
         if flights.is_empty() {
             return None;
@@ -9503,7 +9645,7 @@ impl Host {
         };
         let most = {
             let mut line = line();
-            let Line { line: items, written, by_copy, lists: flying, .. } = &mut *line;
+            let Line { flights, written, by_copy, lists: flying, .. } = &mut *line;
             join_ranges(
                 written,
                 sent.back
@@ -9525,7 +9667,7 @@ impl Host {
             );
             in_air_changed(written, by_copy);
             *flying += order.len();
-            items.push(Late::Run(Box::new(Flight {
+            flights.push(Flight {
                 number: sent.number,
                 queue: sent.queue,
                 fence: sent.fence,
@@ -9535,11 +9677,11 @@ impl Host {
                 back: sent.back,
                 closed: sent.closed,
                 backs: sent.backs,
+                writes: sent.writes,
                 touch: sent.touch,
                 layers: sent.layers,
                 sent_at: sent.sent_at,
-            })));
-            items.extend(sent.writes.into_iter().map(|(at, what, bytes, mark)| Late::Write(at, what, bytes, mark)));
+            });
             *flying >= LATE_MOST
         };
         LATE_STATS[0].fetch_add(1, Ordering::Relaxed);
@@ -9586,7 +9728,7 @@ impl Host {
         let number = sent.number;
         {
             let mut line = line();
-            let Line { line: items, written, by_copy, lists: flying, .. } = &mut *line;
+            let Line { flights, written, by_copy, lists: flying, .. } = &mut *line;
             join_ranges(
                 written,
                 sent.back
@@ -9608,7 +9750,7 @@ impl Host {
             );
             in_air_changed(written, by_copy);
             *flying += 1;
-            items.push(Late::Run(Box::new(Flight {
+            flights.push(Flight {
                 number,
                 queue: sent.queue,
                 fence: sent.fence,
@@ -9618,11 +9760,11 @@ impl Host {
                 back: sent.back,
                 closed: sent.closed,
                 backs: sent.backs,
+                writes: sent.writes,
                 touch: sent.touch,
                 layers: sent.layers,
                 sent_at: sent.sent_at,
-            })));
-            items.extend(sent.writes.into_iter().map(|(at, what, bytes, mark)| Late::Write(at, what, bytes, mark)));
+            });
         }
         LATE_STATS[0].fetch_add(1, Ordering::Relaxed);
         LINE_MOVED.notify_one();
@@ -9644,7 +9786,7 @@ impl Host {
         }
         let _zone = larp_tracy::zone!("settle: every flight landed", "why {why}");
         let _phase = crate::vmcalls::enter(crate::vmcalls::Phase::RelayWait);
-        relay_wait(why, |line| line.line.is_empty() && !line.settling);
+        relay_wait(why, |line| line.is_empty() && !line.settling);
     }
 
     /// [`Host::execute`], or with `late` the first half of
@@ -12670,17 +12812,6 @@ fn read_pieces(src: *const u8, dst: *mut u8, len: usize, in_place: bool) {
     });
 }
 
-/// The flights in `line`, oldest first.
-fn flights_of(line: &Line) -> Vec<&Flight> {
-    line.line
-        .iter()
-        .filter_map(|l| match l {
-            Late::Run(flight) => Some(&**flight),
-            _ => None,
-        })
-        .collect()
-}
-
 /// Says `flights` (oldest first, the order they land in; each host queue
 /// runs its own in that order): their numbers, then each one's lists in
 /// the order they run, each with its
@@ -12689,7 +12820,7 @@ fn flights_of(line: &Line) -> Vec<&Flight> {
 /// first `noted` flights in a diagnostics build, the commands it noted
 /// (`LARP_D3D12_DRED`). `what` heads every line; `error` says them as
 /// errors, else as warnings.
-fn say_flights(flights: &[&Flight], what: &str, noted: usize, error: bool) {
+fn say_flights(flights: &[Flight], what: &str, noted: usize, error: bool) {
     macro_rules! say {
         ($($t:tt)*) => {
             if error { tracing::error!($($t)*) } else { tracing::warn!($($t)*) }
@@ -12735,12 +12866,11 @@ fn say_flights(flights: &[&Flight], what: &str, noted: usize, error: bool) {
 #[cfg(feature = "diagnostics")]
 fn unfinished_flights() {
     let line = line();
-    let flights = flights_of(&line);
-    if flights.is_empty() {
+    if line.flights.is_empty() {
         tracing::warn!("unfinished: no flight in the line");
         return;
     }
-    say_flights(&flights, "unfinished", 1, false);
+    say_flights(&line.flights, "unfinished", 1, false);
 }
 
 /// Diagnostics: the rest of a wait for the card that already took long, in
