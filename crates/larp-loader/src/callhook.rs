@@ -108,6 +108,9 @@ fn place(near_to: usize, code: &[u8]) -> Result<usize> {
         bail!("VirtualProtect(hook thunk) failed: {}", std::io::Error::last_os_error());
     }
     // The page now contains executable code; make the generated thunk visible to the CPU.
+    // SAFETY: `page` is our committed page holding `code.len()` bytes just
+    // written; flushing it for the current-process pseudo-handle only reads
+    // that range.
     unsafe {
         FlushInstructionCache(GetCurrentProcess(), page as _, code.len());
     }
@@ -224,6 +227,7 @@ pub fn after_stub(after: After) -> Result<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use iced_x86::{Code, Decoder, DecoderOptions, Instruction, Mnemonic, OpKind, Register};
     use std::sync::Mutex;
 
     static SEEN: Mutex<Vec<Regs>> = Mutex::new(Vec::new());
@@ -340,5 +344,104 @@ mod tests {
         let back = RETURNED.lock().unwrap().clone();
         assert_eq!(back.iter().map(|b| b.0).collect::<Vec<_>>(), [42, 15]);
         assert_eq!(back[0].1, seen[0].ret);
+    }
+
+    /// Decodes all of `code`, at `ip`, as 64-bit instructions: every byte
+    /// exactly once, back to back, none invalid or cut short.
+    fn decode_all(code: &[u8], ip: u64) -> Vec<Instruction> {
+        let mut d = Decoder::with_ip(64, code, ip, DecoderOptions::NONE);
+        let mut out = Vec::new();
+        let mut end = ip;
+        while d.can_decode() {
+            let ins = d.decode();
+            assert!(!ins.is_invalid(), "invalid instruction at +{:#x}: {:?}", ins.ip() - ip, d.last_error());
+            assert_eq!(ins.ip(), end, "instructions are contiguous");
+            end = ins.next_ip();
+            out.push(ins);
+        }
+        assert_eq!(d.position(), code.len());
+        assert_eq!(end - ip, code.len() as u64);
+        out
+    }
+
+    /// The absolute target of the code's one call: `mov rax, imm64` then
+    /// `call rax`.
+    fn call_target(ins: &[Instruction]) -> u64 {
+        let calls: Vec<usize> = (0..ins.len()).filter(|&n| ins[n].mnemonic() == Mnemonic::Call).collect();
+        assert_eq!(calls.len(), 1, "exactly one call");
+        let call = &ins[calls[0]];
+        assert_eq!(call.code(), Code::Call_rm64);
+        assert_eq!(call.op0_kind(), OpKind::Register);
+        assert_eq!(call.op0_register(), Register::RAX);
+        let mov = ins[..calls[0]].last().expect("an instruction before the call");
+        assert_eq!(mov.code(), Code::Mov_r64_imm64);
+        assert_eq!(mov.op0_register(), Register::RAX);
+        mov.immediate64()
+    }
+
+    fn audit_before_thunk(replaced: &[u8]) {
+        const BASE: u64 = 0x7FF6_0000_1000;
+        let before = 0x7FF6_1234_5670usize;
+        let resume = 0x7FF6_89AB_CDE8usize;
+        let thunk = before_thunk(before, replaced, resume);
+        assert!(thunk.len() <= 4096, "a thunk fits its page");
+        // The jump's pointer is data after it, not code.
+        let (code, ptr) = thunk.split_at(thunk.len() - 8);
+        let ins = decode_all(code, BASE);
+        assert!(
+            ins.iter().any(|i| i.code() == Code::Sub_rm64_imm32
+                && i.op0_kind() == OpKind::Register
+                && i.op0_register() == Register::RSP
+                && i.immediate(1) == 0x88),
+            "sub rsp, 0x88"
+        );
+        assert_eq!(call_target(&ins), before as u64);
+        let jmp = ins.last().unwrap();
+        assert_eq!(jmp.code(), Code::Jmp_rm64);
+        assert_eq!(jmp.op0_kind(), OpKind::Memory);
+        assert_eq!(jmp.memory_base(), Register::RIP);
+        assert_eq!(jmp.memory_displacement64(), BASE + code.len() as u64, "jmp [rip] reads the pointer after it");
+        assert_eq!(u64::from_le_bytes(ptr.try_into().unwrap()), resume as u64);
+        let jmp_at = code.len() - jmp.len();
+        let at = jmp_at - replaced.len();
+        assert_eq!(&code[at..jmp_at], replaced);
+        assert!(ins.iter().any(|i| i.ip() == BASE + at as u64), "the replaced bytes start on an instruction boundary");
+    }
+
+    #[test]
+    fn a_call_site_thunk_decodes_to_the_routine_call_and_the_resume_jump() {
+        audit_before_thunk(&[]);
+    }
+
+    #[test]
+    fn an_entry_thunk_runs_the_prologue_verbatim_before_the_resume_jump() {
+        // push rsi; push rdi; push rbx; sub rsp,0x20
+        audit_before_thunk(&[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20]);
+    }
+
+    #[test]
+    fn the_after_stub_decodes_to_the_routine_call_then_ret() {
+        let after = 0x7FF6_2468_ACE0usize;
+        let code = after_code(after);
+        let ins = decode_all(&code, 0x7FF6_0000_2000);
+        assert_eq!(call_target(&ins), after as u64);
+        assert_eq!(ins.last().unwrap().code(), Code::Retnq);
+        assert_eq!(ins.iter().filter(|i| i.mnemonic() == Mnemonic::Ret).count(), 1);
+    }
+
+    #[test]
+    fn rel32_round_trips_its_bounds_and_refuses_beyond() {
+        let site = 0x7FF6_0000_0000usize;
+        for d in [0, 1, -1, i64::from(i32::MAX), i64::from(i32::MIN)] {
+            let to = (site as i64 + 5 + d) as usize;
+            let rel = rel32(site + 5, to).unwrap();
+            assert_eq!(i64::from(i32::from_le_bytes(rel)), d);
+            let mut call = vec![0xE8];
+            call.extend(rel);
+            assert!(is_call_to(&call, site, to));
+        }
+        for d in [i64::from(i32::MAX) + 1, i64::from(i32::MIN) - 1, 1 << 40, -(1 << 40)] {
+            assert!(rel32(site + 5, (site as i64 + 5 + d) as usize).is_err(), "{d:#x} is out of reach");
+        }
     }
 }

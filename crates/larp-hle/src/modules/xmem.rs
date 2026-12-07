@@ -1240,10 +1240,10 @@ fn join(physical: &mut Physical, base: usize, len: usize) -> bool {
 /// view cut, a neighbour joined), and the GPU side is told nothing of it
 /// but the view.
 fn map(physical: &mut Physical, base: usize, len: usize, slice: Slice, fresh: (usize, usize)) -> bool {
-    // SAFETY: maps the section in place of the placeholder that is exactly
-    // the range; changes nothing where there is none.
     // (Timed with larp_gpu's memory-map calls in diagnostics builds.)
     let replace = || {
+        // SAFETY: maps the section in place of the placeholder that is exactly
+        // the range; changes nothing where there is none.
         larp_gpu::mapping_call(false, || unsafe {
             MapViewOfFile3(
                 slice.section.0,

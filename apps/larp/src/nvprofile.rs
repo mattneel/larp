@@ -133,6 +133,8 @@ impl Api {
             GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
         };
         let name: Vec<u16> = "nvapi64.dll\0".encode_utf16().collect();
+        // SAFETY: `name` is a NUL-terminated UTF-16 buffer that outlives the call; a null file
+        // handle is what LoadLibraryExW requires.
         let module = unsafe {
             LoadLibraryExW(
                 name.as_ptr(),
@@ -143,10 +145,16 @@ impl Api {
         if module.is_null() {
             bail!("nvapi64.dll is not on this PC: no NVIDIA driver, nothing to do");
         }
+        // SAFETY: `module` is a non-null handle returned by LoadLibraryExW above and the symbol
+        // name is a NUL-terminated C string literal.
         let query = unsafe { GetProcAddress(module, c"nvapi_QueryInterface".as_ptr().cast()) }
             .context("nvapi64.dll has no nvapi_QueryInterface")?;
+        // SAFETY: nvapi_QueryInterface is exported as `void *nvapi_QueryInterface(unsigned int)`;
+        // the C and system ABIs are the same on x86-64 Windows.
         let query: unsafe extern "C" fn(u32) -> *mut c_void = unsafe { std::mem::transmute(query) };
         let get = |id: u32, what: &str| -> Result<*mut c_void> {
+            // SAFETY: `query` is the non-null nvapi_QueryInterface entry point resolved above; it
+            // takes any interface ID and returns null for unknown ones.
             let f = unsafe { query(id) };
             if f.is_null() {
                 bail!("this NVIDIA driver does not give {what}")
@@ -155,11 +163,17 @@ impl Api {
             }
         };
         let initialize = get(0x0150_E828, "NvAPI_Initialize")?;
+        // SAFETY: `initialize` is the non-null pointer nvapi_QueryInterface returned for
+        // NvAPI_Initialize's ID, whose prototype is `NvAPI_Status NvAPI_Initialize(void)`.
         let status =
             unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn() -> i32>(initialize)() };
         if status != OK {
             bail!("NvAPI_Initialize failed ({status}): no NVIDIA card in use?");
         }
+        // SAFETY: each pointer is the non-null result `get` checked for the NvAPI_DRS ID named
+        // beside it, and each target type is that function's documented C prototype with
+        // `NvAPI_Status` as `i32` and the NVDRS structures mirrored by the `#[repr(C)]` types
+        // above (sizes asserted).
         unsafe {
             Ok(Self {
                 create_session: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut Session) -> i32>(get(0x0694_D52E, "NvAPI_DRS_CreateSession")?),
@@ -188,11 +202,14 @@ impl Drs {
     fn open() -> Result<Self> {
         let api = Api::load()?;
         let mut session: Session = std::ptr::null_mut();
+        // SAFETY: `create_session` is NvAPI_DRS_CreateSession from a successful NvAPI_Initialize
+        // and `session` is a valid out-pointer for the call.
         let status = unsafe { (api.create_session)(&mut session) };
         if status != OK {
             bail!("NvAPI_DRS_CreateSession failed ({status})");
         }
         let drs = Self { api, session };
+        // SAFETY: `drs.session` was just created by a successful NvAPI_DRS_CreateSession.
         let status = unsafe { (drs.api.load_settings)(drs.session) };
         if status != OK {
             bail!("NvAPI_DRS_LoadSettings failed ({status})");
@@ -203,6 +220,8 @@ impl Drs {
     fn find_profile(&self, name: &str) -> Result<Option<Handle>> {
         let name = unicode(name);
         let mut handle: Handle = std::ptr::null_mut();
+        // SAFETY: `self.session` is the live session `open` created; `name` is a NUL-terminated
+        // NVAPI_UNICODE_STRING buffer and `handle` a valid out-pointer, both outliving the call.
         match unsafe { (self.api.find_profile)(self.session, name.as_ptr(), &mut handle) } {
             OK => Ok(Some(handle)),
             PROFILE_NOT_FOUND => Ok(None),
@@ -215,6 +234,8 @@ impl Drs {
         let mut handle: Handle = std::ptr::null_mut();
         let mut app = zeroed::<Application>();
         app.version = version::<Application>(1);
+        // SAFETY: `self.session` is live; `name` is a NUL-terminated NVAPI_UNICODE_STRING buffer,
+        // and `handle` and the versioned, zeroed `app` are valid out-pointers for the call.
         match unsafe { (self.api.find_application)(self.session, name.as_ptr(), &mut handle, &mut *app) } {
             OK => Ok(Some((handle, self.profile_name(handle)?))),
             EXECUTABLE_NOT_FOUND => Ok(None),
@@ -225,6 +246,8 @@ impl Drs {
     fn profile_name(&self, handle: Handle) -> Result<String> {
         let mut info = zeroed::<Profile>();
         info.version = version::<Profile>(1);
+        // SAFETY: `self.session` is live, `handle` is a profile handle obtained from it, and
+        // `info` is a versioned, zeroed NVDRS_PROFILE out-buffer.
         let status = unsafe { (self.api.get_profile_info)(self.session, handle, &mut *info) };
         if status != OK {
             bail!("NvAPI_DRS_GetProfileInfo failed ({status})");
@@ -235,6 +258,8 @@ impl Drs {
     fn heap(&self, profile: Handle) -> Result<Option<u32>> {
         let mut setting = zeroed::<Setting>();
         setting.version = version::<Setting>(1);
+        // SAFETY: `self.session` is live, `profile` is a profile handle obtained from it, and
+        // `setting` is a versioned, zeroed NVDRS_SETTING out-buffer.
         match unsafe {
             (self.api.get_setting)(self.session, profile, SHADER_HEAP_SETTING, &mut *setting)
         } {
@@ -252,6 +277,8 @@ impl Drs {
         setting.id = SHADER_HEAP_SETTING;
         setting.kind = 0; // NVDRS_DWORD_TYPE
         setting.current[..4].copy_from_slice(&bytes.to_le_bytes());
+        // SAFETY: `self.session` is live, `profile` is a profile handle obtained from it, and
+        // `setting` is a fully initialized, versioned NVDRS_SETTING.
         let status = unsafe { (self.api.set_setting)(self.session, profile, &mut *setting) };
         if status != OK {
             bail!("NvAPI_DRS_SetSetting failed ({status})");
@@ -264,6 +291,8 @@ impl Drs {
         profile.version = version::<Profile>(1);
         profile.name = *unicode(name);
         let mut handle: Handle = std::ptr::null_mut();
+        // SAFETY: `self.session` is live, `profile` is a versioned NVDRS_PROFILE with a
+        // NUL-terminated name, and `handle` is a valid out-pointer.
         let status = unsafe { (self.api.create_profile)(self.session, &mut *profile, &mut handle) };
         if status != OK {
             bail!("NvAPI_DRS_CreateProfile failed ({status})");
@@ -276,6 +305,8 @@ impl Drs {
         app.version = version::<Application>(1);
         app.app_name = *unicode(exe);
         app.friendly_name = *unicode(exe);
+        // SAFETY: `self.session` is live, `profile` is a profile handle obtained from it, and
+        // `app` is a versioned NVDRS_APPLICATION with NUL-terminated names.
         let status = unsafe { (self.api.create_application)(self.session, profile, &mut *app) };
         if status != OK {
             bail!("NvAPI_DRS_CreateApplication({exe}) failed ({status})");
@@ -284,6 +315,7 @@ impl Drs {
     }
 
     fn delete_profile(&self, profile: Handle) -> Result<()> {
+        // SAFETY: `self.session` is live and `profile` is a profile handle obtained from it.
         let status = unsafe { (self.api.delete_profile)(self.session, profile) };
         if status != OK {
             bail!("NvAPI_DRS_DeleteProfile failed ({status})");
@@ -292,6 +324,7 @@ impl Drs {
     }
 
     fn save(&self) -> Result<()> {
+        // SAFETY: `self.session` is the live session `open` created.
         match unsafe { (self.api.save_settings)(self.session) } {
             OK => Ok(()),
             INVALID_USER_PRIVILEGE => {
@@ -306,6 +339,8 @@ impl Drs {
 
 impl Drop for Drs {
     fn drop(&mut self) {
+        // SAFETY: `self.session` came from a successful NvAPI_DRS_CreateSession and is
+        // destroyed only here, once.
         unsafe { (self.api.destroy_session)(self.session) };
     }
 }

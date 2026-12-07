@@ -152,6 +152,11 @@ extern "C" fn shadow_view(row: usize, scaled: usize, index: usize) -> usize {
         let mut map = SHADOW_VIEWS.write().unwrap_or_else(|e| e.into_inner());
         *map.get_or_insert_with(Default::default).entry(key).or_insert_with(|| Box::leak(Box::new(View([0; 32]))) as *mut View as usize)
     });
+    // SAFETY: reached only from the patched sites of `shadow_views` in
+    // `rtgt_shadow_zcm_copy_map_q`, where `row` (rdx) is the row whose word
+    // at +0 is the first thread's table of view pointers and `index` (rcx)
+    // is a target in it; a view is 32 bytes, and `view` is a leaked
+    // `View` of 32 bytes of ours, so the two do not overlap.
     unsafe {
         let first = *((*(row as *const usize) + index * 8) as *const usize);
         std::ptr::copy_nonoverlapping(first as *const u8, view as *mut u8, 32);
@@ -431,6 +436,8 @@ extern "system" fn run_phases(list: usize, b: usize, c: usize, d: usize) -> u64 
         // SAFETY: the title's own maker of these semaphores, on its render
         // thread; the table of handles is ours, 16 long.
         let create: extern "system" fn(u32) -> usize = unsafe { std::mem::transmute(live.base + s.semaphore_create) };
+        // SAFETY: as above: elements of the handle table of ours, each a
+        // `usize`; `create` is the title's maker, on its render thread.
         live.added_elements(s.wait_semaphores, |element, _| unsafe { (element as *mut usize).write(create(0)) });
         larp_loader::replay_for(live.added);
     });
@@ -690,15 +697,16 @@ pub fn recording_threads(blake3_hex: &str, base: usize) {
 /// Steps 3 to 5, the count last: with any of them missing the title keeps
 /// its five threads.
 fn place(s: &'static Subrender, base: usize, tls: u32, threads: usize) -> Result<usize, String> {
-    // SAFETY (every call below): the table is for this exact image (its
-    // hash), mapped at `base`; each patch compares the bytes it replaces,
-    // each detour decodes the function it is placed in, and no title code
-    // runs yet.
+    // SAFETY: (every unsafe call below) the table is for this exact image
+    // (its hash), mapped at `base`; each patch compares the bytes it
+    // replaces, each detour decodes the function it is placed in, and no
+    // title code runs yet.
     let patch = |what: &str, rva: usize, old: &[u8], new: &[u8]| unsafe {
         larp_loader::patch(base + rva, old, new).map_err(|e| format!("{what} at title+{rva:#x} not patched: {e}"))
     };
     let ends = |starts: &[usize]| -> Result<Vec<(usize, usize)>, String> {
         let rvas: Vec<u32> = starts.iter().map(|&f| f as u32).collect();
+        // SAFETY: `base` is the title's PE32+ image, mapped.
         unsafe { larp_loader::function_ends(base, &rvas) }
             .iter()
             .zip(starts)
@@ -707,6 +715,9 @@ fn place(s: &'static Subrender, base: usize, tls: u32, threads: usize) -> Result
     };
     let detour = |what: &str, rva: usize, hook: usize, original: &AtomicUsize| -> Result<(), String> {
         let (start, end) = ends(&[rva])?[0];
+        // SAFETY: as at the top: `[start, end)` is the whole function the
+        // image's table gives for `rva`; each `hook` passed has its
+        // signature and is a function of ours, alive as long as the process.
         unsafe { larp_loader::detour_found(start, end, hook, original) }.map_err(|e| format!("{what} at title+{rva:#x} not placed: {e}"))
     };
     let with_last = |site: &larp_game::subrender::Site, last: &[u8]| -> Vec<u8> {
@@ -722,6 +733,8 @@ fn place(s: &'static Subrender, base: usize, tls: u32, threads: usize) -> Result
     larp_loader::replay_dirty(std::array::from_fn(|row| dirty + s.tables[s.dirty_words].rows[row]));
     let starts: Vec<usize> = s.replay.iter().map(|&(start, _)| start).collect();
     let functions: Vec<(usize, usize, u32)> = ends(&starts)?.iter().zip(s.replay).map(|(&(start, end), &(_, dirty))| (start, end, dirty)).collect();
+    // SAFETY: as at the top: each range is a whole function of the image,
+    // from `ends`.
     let failed = unsafe { larp_loader::replay_install(&functions) };
     if let Some((at, e)) = failed.first() {
         return Err(format!("{} of {} setters not detoured, the first at {at:#x}: {e}", failed.len(), s.replay.len()));
@@ -740,9 +753,15 @@ fn place(s: &'static Subrender, base: usize, tls: u32, threads: usize) -> Result
     let size = (async_queue_size(s) as u32).to_le_bytes();
     patch("the async queue's size", q.alloc.rva, q.alloc.old, &with_last(&q.alloc, &size))?;
     patch("the async queue's size", q.free.rva, q.free.old, &with_last(&q.free, &size))?;
+    // SAFETY: as at the top: `q.construct` is the build's direct call of the
+    // constructor, compared by `call_site`; `async_queue` takes and returns
+    // what that call does and is a function of ours.
     unsafe { larp_loader::call_site(base + q.construct.rva, &q.construct.bytes, async_queue as *const () as usize) }
         .map_err(|e| format!("the async queue's constructor call not replaced: {e}"))?;
     for (k, b) in s.built.iter().enumerate() {
+        // SAFETY: as at the top: `b.call` is the build's direct call of an
+        // element's builder, compared by `call_after`; `built` is a function
+        // of ours.
         unsafe { larp_loader::call_after(base + b.call.rva, &b.call.bytes, built, k) }
             .map_err(|e| format!("the call at title+{:#x} not replaced: {e}", b.call.rva))?;
     }
@@ -754,8 +773,13 @@ fn place(s: &'static Subrender, base: usize, tls: u32, threads: usize) -> Result
     detour("the reset of an array", s.reset.0, reset as *const () as usize, &RESET)?;
 
     // 4. Counted or encoded by thread.
+    // SAFETY: as at the top: `tag_stub` repeats the instruction it replaces,
+    // then changes only r10 and the flags, and ends in `ret`.
     unsafe { larp_loader::call_stub(base + s.tag_index.rva, s.tag_index.old, &tag_stub(s)) }
         .map_err(|e| format!("the waiter's tag at title+{:#x} not patched: {e}", s.tag_index.rva))?;
+    // SAFETY: as at the top: `index_store_stub` repeats the store it
+    // replaces, then changes only sil (not read again there), the index
+    // byte and the flags, and ends in `ret`.
     unsafe { larp_loader::call_stub(base + s.index_store.rva, s.index_store.old, &index_store_stub(s)) }
         .map_err(|e| format!("the index byte's store at title+{:#x} not patched: {e}", s.index_store.rva))?;
     // Every rank the table of ours has an entry for; the title fills as
@@ -777,6 +801,9 @@ fn place(s: &'static Subrender, base: usize, tls: u32, threads: usize) -> Result
         // stub goes on into the routine, which returns to the title.
         let mut stub = vec![0xFF, 0x25, 0, 0, 0, 0];
         stub.extend((routine as usize as u64).to_le_bytes());
+        // SAFETY: as at the top: the stub jumps to the routine of
+        // `global_asm!` above written for this site, which does what the
+        // replaced instruction did and returns to the title.
         unsafe { larp_loader::call_stub(base + site.rva, site.old, &stub) }
             .map_err(|e| format!("a state record's slot at title+{:#x} not patched: {e}", site.rva))?;
     }
@@ -784,9 +811,15 @@ fn place(s: &'static Subrender, base: usize, tls: u32, threads: usize) -> Result
     for (site, routine) in s.shadow_views.iter().zip(views) {
         let mut stub = vec![0xFF, 0x25, 0, 0, 0, 0];
         stub.extend((routine as usize as u64).to_le_bytes());
+        // SAFETY: as at the top: the stub jumps to the routine of
+        // `global_asm!` above written for this site, which does what the
+        // replaced instructions did and returns to the title.
         unsafe { larp_loader::call_stub(base + site.rva, site.old, &stub) }
             .map_err(|e| format!("a shadow map's view at title+{:#x} not patched: {e}", site.rva))?;
     }
+    // SAFETY: as at the top: `s.track_made` is the build's direct call that
+    // clears a record just allocated, compared by `call_after`;
+    // `track_made` is a function of ours.
     unsafe { larp_loader::call_after(base + s.track_made.rva, &s.track_made.bytes, track_made, 0) }
         .map_err(|e| format!("the state record's clearing at title+{:#x} not replaced: {e}", s.track_made.rva))?;
     patch("the contexts' slot mask", s.context_slots.rva, s.context_slots.old, &with_last(&s.context_slots, &[((1u32 << threads) - 1) as u8]))?;

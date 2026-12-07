@@ -1,6 +1,13 @@
 //! Hooks in the title's own code, placed before it runs: the table for
 //! the build is `larp_game::hooks`, the detours are the loader's, and
 //! what a hook learns goes to the graphics side.
+//!
+//! The `extern "system"` callbacks here are fail-fast: a panic in one cannot
+//! unwind across the `extern "system"` boundary into the title, so Rust
+//! aborts the process, after the panic hook installed by
+//! `larp_loader::log_crashes_to` has written the crash log. They are not
+//! wrapped in `catch_unwind`; `crates/larp-loader/tests/panic_policy.rs`
+//! locks that behavior.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -391,6 +398,7 @@ pub fn capacities(blake3_hex: &str, base: usize) {
             // entries compared above, and no title code runs yet. The alloc's detour goes
             // first: alone it commits pages that are committed already.
             let placed = entries.iter().all(|&(name, f, hook, original)| {
+                // SAFETY: as above.
                 match unsafe { larp_loader::detour(base + f.rva, f.entry, f.rip_relative, hook, original) } {
                     Ok(()) => true,
                     Err(e) => {
@@ -405,12 +413,13 @@ pub fn capacities(blake3_hex: &str, base: usize) {
             }
         }
     }
-    // SAFETY (every patch below): the table is for this exact image (its
+    // SAFETY: (every patch below) the table is for this exact image (its
     // hash), mapped at `base`; each patch replaces bytes it compares
     // first with as many, and no title code runs yet.
     let heap = c
         .wc_heap
         .iter()
+        // SAFETY: as above.
         .filter(|&&(rva, size)| match unsafe {
             larp_loader::patch(base + rva, &size.to_le_bytes(), &WC_HEAP.to_le_bytes())
         } {
@@ -445,6 +454,7 @@ pub fn capacities(blake3_hex: &str, base: usize) {
     let mut moved = 0;
     for &(rva, head) in &c.alias_page_table_uses {
         let done = match (lea(rva, head, image), lea(rva, head, table)) {
+            // SAFETY: as above; `old` is the instruction as the image has it.
             (Some(old), Some(new)) => unsafe { larp_loader::patch(base + rva, &old, &new) }.map_err(|e| e.to_string()),
             _ => Err("the table of ours is out of reach".to_owned()),
         };
@@ -473,6 +483,7 @@ pub fn capacities(blake3_hex: &str, base: usize) {
                 code[1..].copy_from_slice(&n.to_le_bytes());
                 code
             };
+            // SAFETY: as above.
             match unsafe { larp_loader::patch(base + rva, &code(count), &code(ALIAS_PAGES)) } {
                 Ok(()) => true,
                 Err(e) => {
@@ -687,7 +698,6 @@ pub fn streamed_final(blake3_hex: &str, base: usize) {
                  streamed chunk is final (streamed chunks)",
                 f.rva
             );
-            return;
         }
     }
 }

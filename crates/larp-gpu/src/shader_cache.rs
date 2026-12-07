@@ -188,7 +188,11 @@ fn cached(
             std::fs::read(&path).ok().and_then(|b| decode(&b))
         };
         if let Some(shader) = read {
-            let (counter, what) = if converter.ran.load(Ordering::Relaxed) {
+            let ran = converter.ran.load(Ordering::Relaxed);
+            if ran {
+                note_miss(container);
+            }
+            let (counter, what) = if ran {
                 (&MISSES, "translated and cached")
             } else {
                 (&HITS, "from the cache")
@@ -201,7 +205,22 @@ fn cached(
         let _ = std::fs::remove_file(&path);
     }
     MISSES.fetch_add(1, Ordering::Relaxed);
+    note_miss(container);
     (converter.translate)(container)
+}
+
+/// Keeps a cache miss in the crash report's note ring: the first 32 bits of
+/// the container's BLAKE3, the prefix the logs print. Only a miss reaches
+/// here, and the hash is trivial beside the translation that follows.
+fn note_miss(container: &[u8]) {
+    let hash = blake3::hash(container);
+    let prefix = u32::from_le_bytes([
+        hash.as_bytes()[0],
+        hash.as_bytes()[1],
+        hash.as_bytes()[2],
+        hash.as_bytes()[3],
+    ]);
+    larp_core::notes::record(larp_core::notes::SHADER_CACHE_MISS, prefix);
 }
 
 const MAGIC: &[u8; 4] = b"VSH1";

@@ -101,29 +101,24 @@ jobs:
             echo "code_changed=true" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Install stable Rust toolchain
+      # rust-toolchain.toml is authoritative: install and report its pinned
+      # toolchain (with rustfmt/clippy) instead of a floating stable.
+      - name: Install pinned Rust toolchain (rust-toolchain.toml)
         if: steps.filter.outputs.code_changed == 'true'
-        uses: dtolnay/rust-toolchain@stable
+        shell: bash
+        run: |
+          rustup toolchain install
+          rustup show active-toolchain
+          cargo --version
 
       - name: Cache Cargo dependencies
         if: steps.filter.outputs.code_changed == 'true'
         uses: Swatinem/rust-cache@v2
 
-      - name: Run workspace unit tests
+      - name: Run check gate (tools/check.ps1)
         if: steps.filter.outputs.code_changed == 'true'
-        run: cargo test --workspace
-
-      - name: Verify PR #376 Windows PSO blob scoping test
-        if: steps.filter.outputs.code_changed == 'true'
-        run: cargo test -p larp-gpu --lib legacy_windows_blobs_are_ignored_and_incomplete_identity_reuses_only_memory
-
-      - name: Check diagnostics feature build
-        if: steps.filter.outputs.code_changed == 'true'
-        run: cargo check --workspace --features diagnostics
-
-      - name: Build release binary
-        if: steps.filter.outputs.code_changed == 'true'
-        run: cargo build --release -p larp
+        shell: pwsh
+        run: pwsh -NoProfile -File tools/check.ps1
 
       - name: Upload PR test binary (7-day artifact)
         if: github.event_name == 'pull_request' && steps.filter.outputs.code_changed == 'true'

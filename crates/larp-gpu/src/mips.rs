@@ -439,6 +439,8 @@ struct Memory {
 // requests' destinations (each request its own bytes) and read by the
 // detiling once every byte has landed.
 unsafe impl Send for Memory {}
+// SAFETY: as for `Send`: each request writes only its own bytes, and the
+// detiling reads them once every byte has landed.
 unsafe impl Sync for Memory {}
 
 impl Memory {

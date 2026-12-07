@@ -169,6 +169,8 @@ pub fn run(
             }
             
             if let Some(b) = build {
+                // SAFETY: `image` is mapped and its imports bound above, `build`
+                // is the table of this image's build, and no title thread runs yet.
                 match unsafe { larp_game::prompts::hook::install(&image, b.key_prompts, style) } {
                     Ok(()) => println!("prompts        {label}: hook placed"),
                     Err(refused) => println!("prompts        {label}: {refused}"),

@@ -43,6 +43,8 @@ mod imp {
     fn apps_use_light_theme() -> Option<u32> {
         let mut value = 0u32;
         let mut size = 4u32;
+        // SAFETY: static NUL-terminated names; `value` and `size` outlive the
+        // call, and `size` is `value`'s 4 bytes.
         let status = unsafe {
             RegGetValueW(
                 HKEY_CURRENT_USER,
@@ -65,6 +67,8 @@ mod imp {
             return;
         };
         let value = i32::from(dark);
+        // SAFETY: `value` outlives the calls and is the 4 bytes passed; a stale
+        // `hwnd` only makes them fail.
         let ok = unsafe {
             let set = |attribute: u32| {
                 DwmSetWindowAttribute(hwnd, attribute, std::ptr::addr_of!(value).cast(), 4) >= 0
@@ -74,6 +78,7 @@ mod imp {
         if !ok {
             return;
         }
+        // SAFETY: frame flags only, no pointers; a stale `hwnd` only fails.
         unsafe {
             wm::SetWindowPos(
                 hwnd,
@@ -98,6 +103,8 @@ mod imp {
         }
         let ptr = lparam as *const u16;
         let mut len = 0usize;
+        // SAFETY: a non-null WM_SETTINGCHANGE `lparam` is a NUL-terminated
+        // string; at most 64 units are read, stopping at the NUL.
         unsafe {
             while len < 64 && *ptr.add(len) != 0 {
                 len += 1;

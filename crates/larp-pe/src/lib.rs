@@ -5,9 +5,14 @@
 //! host binaries alike. This crate never modifies anything; patching lives in
 //! `larp-loader`, which uses the raw offsets exported from [`layout`].
 
+#![forbid(unsafe_code)]
+
 mod image;
 pub mod implib;
 pub mod layout;
+
+#[cfg(test)]
+mod tests;
 
 pub use image::{
     CodeViewInfo, ExportInfo, ImageInfo, ImportEntry, ImportModule, ImportSymbol, SectionInfo,

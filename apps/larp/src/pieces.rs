@@ -70,12 +70,16 @@ pub fn wcheap_hooked(creates: bool) {
 /// # Safety
 /// `at` is readable for `T`.
 unsafe fn get<T: Copy>(at: usize) -> T {
+    // SAFETY: the caller's contract: `at` is readable for `T`;
+    // `read_unaligned` needs no alignment.
     unsafe { (at as *const T).read_unaligned() }
 }
 
 /// # Safety
 /// `at` is writable for `T`.
 unsafe fn put<T>(at: usize, value: T) {
+    // SAFETY: the caller's contract: `at` is writable for `T`;
+    // `write_unaligned` needs no alignment.
     unsafe { (at as *mut T).write_unaligned(value) }
 }
 
@@ -116,9 +120,9 @@ impl At {
 /// source, +8 its bytes, +0x10 memory to make the buffer at.
 extern "system" fn create(buf: usize, init: usize) -> u64 {
     let wcheap = WCHEAP_CREATES.load(Ordering::Relaxed);
-    // SAFETY: the buffer the title passed, alive for this call, and its
-    // initial data if not null.
     let (allocates, data) =
+        // SAFETY: the buffer the title passed, alive for this call, and its
+        // initial data if not null.
         if init == 0 { (true, false) } else { unsafe { (get::<u64>(init + 0x10) == 0, get::<u64>(init) != 0) } };
     if wcheap {
         // SAFETY: as above; its bind and mem_flags are set before the call.

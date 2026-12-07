@@ -397,7 +397,7 @@ fn copy_runs_core(n: usize, get: impl Fn(usize) -> (usize, u64, u64)) -> Vec<Vec
                 kept_count -= clen - 1;
             } else {
                 let cluster = &mut items[start..end];
-                cluster.sort_unstable_by(|a, b| b.3.cmp(&a.3));
+                cluster.sort_unstable_by_key(|a| std::cmp::Reverse(a.3));
                 cluster_spans.0.clear();
                 let mut survivors = 0usize;
                 let mut last_survivor = 0usize;
@@ -749,7 +749,7 @@ fn host_ram_floor_from(value: Option<&str>) -> u64 {
 /// physical RAM: always when the floor is off or RAM could not be asked
 /// (an unanswerable host counts as room, as in Kelvaroq's gate).
 fn host_ram_ok_for(avail: Option<u64>, floor_mb: u64) -> bool {
-    floor_mb == 0 || avail.map_or(true, |a| (a >> 20) >= floor_mb)
+    floor_mb == 0 || avail.is_none_or(|a| (a >> 20) >= floor_mb)
 }
 
 /// Whether a new host copy may be made now: [`host_ram_ok_for`] at the
@@ -1166,6 +1166,7 @@ fn reaper_tx() -> Option<&'static std::sync::mpsc::SyncSender<(usize, Vec<Releas
             .name("larp-reaper".into())
             .spawn(move || {
                 #[cfg(windows)]
+                // SAFETY: the current thread's pseudo-handle, set on itself.
                 unsafe {
                     use windows::Win32::System::Threading::{
                         GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
@@ -2212,12 +2213,15 @@ fn create() -> windows::core::Result<Host> {
 /// default adapter if `IDXGIFactory6` enumeration yields none.
 unsafe fn create_host_device() -> windows::core::Result<ID3D12Device> {
     let mut last_err: Option<windows::core::Error> = None;
+    // SAFETY: plain factory creation; no pointers of ours are passed.
     if let Ok(factory) = unsafe { CreateDXGIFactory2::<IDXGIFactory6>(DXGI_CREATE_FACTORY_FLAGS(0)) } {
         let mut idx = 0u32;
+        // SAFETY: a live DXGI factory; the index is a plain value.
         while let Ok(adapter) = unsafe {
             factory.EnumAdapterByGpuPreference::<IDXGIAdapter1>(idx, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE)
         } {
             idx += 1;
+            // SAFETY: a live DXGI adapter the factory enumerated.
             let desc = unsafe { adapter.GetDesc1() }.ok();
             if let Some(ref d) = desc
                 && (d.Flags & (DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32)) != 0
@@ -2234,6 +2238,7 @@ unsafe fn create_host_device() -> windows::core::Result<ID3D12Device> {
             let vendor = desc.as_ref().map_or(0, |d| d.VendorId);
             let vram_mb = desc.as_ref().map_or(0, |d| d.DedicatedVideoMemory >> 20);
             let mut candidate: Option<ID3D12Device> = None;
+            // SAFETY: a live DXGI adapter; the out slot is a local.
             let created = unsafe { D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_12_0, &mut candidate) }
                 .and_then(|()| candidate.ok_or_else(windows::core::Error::empty));
             match created {
@@ -2278,6 +2283,7 @@ unsafe fn create_host_device() -> windows::core::Result<ID3D12Device> {
         }
     }
     let mut device: Option<ID3D12Device> = None;
+    // SAFETY: the default adapter (`None`); the out slot is a local.
     unsafe { D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device) }.map_err(|e| last_err.clone().unwrap_or(e))?;
     let device = device.ok_or_else(|| last_err.clone().unwrap_or_else(windows::core::Error::empty))?;
     enhanced_barriers(&device).map_err(|e| last_err.unwrap_or(e))?;
@@ -3442,7 +3448,6 @@ pub(crate) fn card_fetch_root_signature(device: &ID3D12Device) -> windows::core:
 /// card's memory off (`make_card_work`).
 /// shortcut: the final mixing is not one-to-one, so a change in one thread's
 /// steps changes its hash before that mixing, not certainly after it.
-
 pub(crate) const CARD_COMPARE_WIDE: &str = r#"
 cbuffer Span : register(b0) {
     uint first;
@@ -7227,6 +7232,9 @@ impl Host {
         if runs.is_empty() {
             return;
         }
+        // SAFETY: the closure records copies on the open copy list it is given,
+        // between resources `copies` borrows, which the caller keeps alive until
+        // submission `number` has finished.
         let emit_run = |list: &ID3D12GraphicsCommandList,
                         run: &mut [usize],
                         local: &mut [u64; 2 * COPY_CLASSES]| unsafe {
@@ -7862,6 +7870,8 @@ impl Host {
         };
         if let Err(e) = compiled {
             if let Some(errors) = errors {
+                // SAFETY: a live error blob; its pointer and size describe its
+                // own bytes, which outlive the slice.
                 let text = unsafe {
                     std::slice::from_raw_parts(
                         errors.GetBufferPointer().cast::<u8>(),
@@ -12578,6 +12588,8 @@ fn read_sparse(src: *const u8, dst: *mut u8, len: usize) {
         let remaining = len - offset;
         // SAFETY: the query inspects an address and fills a local structure.
         let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+        // SAFETY: the query only inspects the address `at` and writes the local
+        // `info`, whose size is given.
         let size = unsafe { VirtualQuery(at.cast(), &mut info, size_of_val(&info)) };
         let n = (info.BaseAddress as usize).saturating_add(info.RegionSize)
             .saturating_sub(at as usize).min(remaining);
@@ -14590,6 +14602,7 @@ impl Host {
     pub(crate) fn adapter_memory(&self) -> u64 {
         self.adapter
             .as_ref()
+            // SAFETY: a live DXGI adapter the host holds.
             .and_then(|a| unsafe { a.GetDesc1() }.ok())
             .map_or(0, |d| d.DedicatedVideoMemory as u64)
     }
@@ -14598,6 +14611,7 @@ impl Host {
     pub(crate) fn is_amd(&self) -> bool {
         self.adapter
             .as_ref()
+            // SAFETY: a live DXGI adapter the host holds.
             .and_then(|a| unsafe { a.GetDesc1() }.ok())
             .is_some_and(|d| d.VendorId == 0x1002)
     }
@@ -14606,6 +14620,7 @@ impl Host {
     pub(crate) fn is_discrete_nvidia(&self) -> bool {
         self.adapter
             .as_ref()
+            // SAFETY: a live DXGI adapter the host holds.
             .and_then(|a| unsafe { a.GetDesc1() }.ok())
             .is_some_and(|d| d.VendorId == 0x10de && d.DedicatedVideoMemory > 0)
     }

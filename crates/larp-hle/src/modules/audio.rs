@@ -263,6 +263,7 @@ fn lock_audio_pages(ptr: *mut u8, size: usize) -> bool {
             GetCurrentProcess, GetProcessWorkingSetSize, SetProcessWorkingSetSize,
         };
         // Grow the working-set quota so VirtualLock can keep these pages.
+        // SAFETY: returns this process's pseudo-handle; no preconditions.
         let process = unsafe { GetCurrentProcess() };
         let (mut min, mut max) = (0usize, 0usize);
         // SAFETY: this process, and two outputs for its working-set quota.

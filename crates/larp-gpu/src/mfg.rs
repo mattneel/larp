@@ -208,9 +208,11 @@ pub fn set_device_adapter(luid: windows::Win32::Foundation::LUID) {
         // SAFETY: fallback enumeration over DXGI adapters comparing LUID.
         let factory = unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }.ok()?;
         for index in 0..32 {
+            // SAFETY: a live DXGI factory; the index is a plain value.
             let Ok(adapter) = (unsafe { factory.EnumAdapters1(index) }) else {
                 break;
             };
+            // SAFETY: a live DXGI adapter the factory enumerated.
             if let Ok(desc) = unsafe { adapter.GetDesc1() }
                 && desc.AdapterLuid.LowPart == luid.LowPart
                 && desc.AdapterLuid.HighPart == luid.HighPart

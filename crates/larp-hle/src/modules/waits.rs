@@ -148,6 +148,7 @@ fn wait_ex_with_spin(
 
 /// The title's WaitForSingleObject, with the optional poll-before-block path.
 extern "system" fn WaitForSingleObject(handle: HANDLE, timeout_ms: u32) -> u32 {
+    // SAFETY: forwards the title's own handle and timeout to the host wait.
     wait_with_spin(timeout_ms, wait_spin_us(), |timeout| unsafe {
         host_wait_for_single_object(handle, timeout)
     })
@@ -159,6 +160,7 @@ extern "system" fn WaitForSingleObjectEx(handle: HANDLE, timeout_ms: u32, alerta
         timeout_ms,
         wait_spin_us(),
         alertable,
+        // SAFETY: forwards the title's own handle, timeout and flag to the host wait.
         |timeout, alertable| unsafe { host_wait_for_single_object_ex(handle, timeout, alertable) },
     )
 }
@@ -286,6 +288,7 @@ mod tests {
         // SAFETY: event is valid and owned by this test.
         assert_ne!(unsafe { SetEvent(event) }, 0);
 
+        // SAFETY: event remains valid until CloseHandle below.
         let result = wait_ex_with_spin(u32::MAX, 50, 0, |timeout, alertable| unsafe {
             host_wait_for_single_object_ex(event, timeout, alertable)
         });
@@ -293,8 +296,8 @@ mod tests {
 
         // The successful poll was the caller's wait and consumed the auto-reset
         // signal; it must not be consumed a second time.
-        // SAFETY: event remains valid until CloseHandle below.
         assert_eq!(
+            // SAFETY: event remains valid until CloseHandle below.
             unsafe { host_wait_for_single_object(event, 0) },
             WAIT_TIMEOUT
         );
@@ -310,8 +313,8 @@ mod tests {
 
         let mutex_handle = mutex as usize;
         let owner = std::thread::spawn(move || {
-            // SAFETY: the parent keeps the mutex handle open until this thread joins.
             assert_eq!(
+                // SAFETY: the parent keeps the mutex handle open until this thread joins.
                 unsafe { host_wait_for_single_object(mutex_handle as HANDLE, u32::MAX) },
                 WAIT_OBJECT_0
             );
@@ -347,6 +350,7 @@ mod tests {
             assert_ne!(unsafe { SetEvent(signal_handle as HANDLE) }, 0);
         });
 
+        // SAFETY: event remains valid until CloseHandle below, after the signaler joins.
         let result = wait_ex_with_spin(1_000, 50, 0, |timeout, alertable| unsafe {
             host_wait_for_single_object_ex(event, timeout, alertable)
         });

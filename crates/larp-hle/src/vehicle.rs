@@ -753,6 +753,8 @@ mod tests {
         let cin_b_ptr = cin_b.as_ptr() as u64;
         let game_ptr = gameplay.as_ptr() as u64;
         let other_ptr = other.as_ptr() as u64;
+        // SAFETY: `base` is `arena`, which covers every director slot; each
+        // director is a live 0x60-u64 vector or fails `ptr_ok`.
         unsafe {
             assert!(!cinematic_camera_active_in(base).0);
             write_u64(&mut arena, CAM_GAMEPLAY_DIRECTOR, game_ptr);

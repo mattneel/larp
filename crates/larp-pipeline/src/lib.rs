@@ -9,6 +9,8 @@
 //! id, converter version and input bytes, so re-running the pipeline after
 //! a game update or a converter fix only redoes what changed.
 
+#![forbid(unsafe_code)]
+
 mod cache;
 
 pub use cache::{Cache, CacheKey};

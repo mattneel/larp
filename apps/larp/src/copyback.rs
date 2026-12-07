@@ -61,12 +61,16 @@ fn at() -> &'static At {
 /// # Safety
 /// `at` is readable for `T`.
 unsafe fn get<T: Copy>(at: usize) -> T {
+    // SAFETY: the caller's contract: `at` is readable for `T`;
+    // `read_unaligned` needs no alignment.
     unsafe { (at as *const T).read_unaligned() }
 }
 
 /// # Safety
 /// `at` is writable for `T`.
 unsafe fn put<T>(at: usize, value: T) {
+    // SAFETY: the caller's contract: `at` is writable for `T`;
+    // `write_unaligned` needs no alignment.
     unsafe { (at as *mut T).write_unaligned(value) }
 }
 

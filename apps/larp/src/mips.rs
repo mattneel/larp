@@ -90,12 +90,16 @@ const TEXINFO: u64 = 0x1FFF_FFFF_FFFF_FFF8;
 /// # Safety
 /// `at` is readable for `T`.
 unsafe fn get<T: Copy>(at: usize) -> T {
+    // SAFETY: the caller's contract: `at` is readable for `T`;
+    // `read_unaligned` needs no alignment.
     unsafe { (at as *const T).read_unaligned() }
 }
 
 /// # Safety
 /// `at` is writable for `T`.
 unsafe fn put<T>(at: usize, value: T) {
+    // SAFETY: the caller's contract: `at` is writable for `T`;
+    // `write_unaligned` needs no alignment.
     unsafe { (at as *mut T).write_unaligned(value) }
 }
 
@@ -1219,11 +1223,13 @@ extern "system" fn write_view(view: u64, texture: u64, params: u64) -> u64 {
         t.call1(t.m.calls.view_alloc, &mut slot as *mut u64 as u64);
         put::<u64>(view + 0x18, slot);
     }
-    // SAFETY (these four): the title's texture and view parameters, alive
-    // for the call.
+    // SAFETY: the title's view parameters, alive for the call.
     let pb = |o: usize| unsafe { get::<u8>(p + o) };
+    // SAFETY: the title's texture, alive for the call.
     let tb = |o: usize| unsafe { get::<u8>(tex + o) };
+    // SAFETY: the title's view parameters, alive for the call.
     let p32 = |o: usize| unsafe { get::<u32>(p + o) };
+    // SAFETY: the title's view parameters, alive for the call.
     let p64 = |o: usize| unsafe { get::<u64>(p + o) };
     let mut srv = Block::<40>::new();
     let texture_format = u32::from(tb(0x3F));
@@ -1387,7 +1393,9 @@ extern "system" fn rewrite_view(view: u64, first: u64, mode: u64) -> u64 {
     let view = view as usize;
     // SAFETY: the title's view and its texture.
     let tex = unsafe { get::<usize>(view + 8) };
+    // SAFETY: the title's view: its descriptor slot (+0x18).
     let slot = unsafe { get::<u64>(view + 0x18) };
+    // SAFETY: the title's texture, alive for the call.
     let tb = |o: usize| unsafe { get::<u8>(tex + o) };
     let format = u32::from(tb(0x3F));
     let levels = u32::from(tb(0x42));
@@ -1851,7 +1859,7 @@ struct Measures {
 /// `to` is writable for `len` bytes.
 unsafe fn lay_out(image: &layer::CpuImage, m: Measures, to: *mut u8, len: usize, what: &str) {
     let slice = image.row_bytes as usize * image.rows as usize;
-    let slices = if slice != 0 { image.bytes.len() / slice } else { 0 };
+    let slices = image.bytes.len().checked_div(slice).unwrap_or(0);
     if image.row_bytes != m.row || image.rows != m.rows || slices < m.depth as usize {
         warn(Warn::LoadedImage, || {
             format!(
@@ -1994,7 +2002,7 @@ extern "system" fn layout_copy(layout: *const PlainLayout, to: *mut u8, from: *c
     // SAFETY: as above; the title's caller passes images of the plain size.
     unsafe {
         let bytes = (*layout).slice as usize * (*layout).depth as usize;
-        if to as *const u8 != from && bytes != 0 {
+        if !std::ptr::eq(to, from) && bytes != 0 {
             std::ptr::copy_nonoverlapping(from, to, bytes);
         }
     }
@@ -2673,8 +2681,9 @@ pub fn install(blake3_hex: &str, base: usize) -> Result<(), String> {
         ("tex_cpu_address_of_q", &m.ramp_address, ramp_address as *const () as usize),
         ("tex_xg_layout_create_q", &m.ramp_layout, ramp_layout as *const () as usize),
     ];
-    // SAFETY: as above.
     if let Some((name, site, _)) =
+        // SAFETY: as above: the image is mapped at `base`; each call's five
+        // bytes are read.
         sites.iter().find(|(_, s, _)| unsafe { std::slice::from_raw_parts((base + s.rva) as *const u8, 5) } != s.bytes)
     {
         return Err(format!(

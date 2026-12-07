@@ -66,8 +66,23 @@ fn append_to_log(text: &str) {
         .map_or(0, |d| d.as_secs());
     let opened = std::fs::OpenOptions::new().create(true).append(true).open(file);
     if let Ok(mut f) = opened {
-        let _ = write!(f, "unix time {now}, process {}\n{text}\n", std::process::id());
+        let notes = notes_text();
+        let _ = write!(
+            f,
+            "unix time {now}, process {}\n{text}\n{notes}",
+            std::process::id()
+        );
     }
+}
+
+/// The note ring's recent events, one per line; empty when none were kept.
+fn notes_text() -> String {
+    let mut text = String::new();
+    for (kind, value) in larp_core::notes::snapshot() {
+        let name = larp_core::notes::name(kind);
+        text.push_str(&format!("note {name} 0x{value:08x}\n"));
+    }
+    text
 }
 
 /// The title's last lines of debug output, kept for crash reports.
@@ -535,8 +550,10 @@ unsafe fn report(what: &str, info: *const EXCEPTION_POINTERS, to_file: bool) {
             // thread has one, is larger than the words read.
             let block = if array == 0 { 0 } else { unsafe { ((array + index as usize * 8) as *const usize).read() } };
             if block != 0 {
-                // SAFETY: as above.
                 let words: Vec<String> =
+                    // SAFETY: as above: `block` is the title's thread-local
+                    // block, which is larger than the words read
+                    // (+0x180 to +0x1C8).
                     (0x180..0x1D0).step_by(8).map(|at| format!("{:#x}", unsafe { ((block + at) as *const u64).read() })).collect();
                 line(format!("  the title's thread-local block at {block:#x}, +0x180 to +0x1c8: {}", words.join(" ")));
                 #[cfg(feature = "diagnostics")]
@@ -814,5 +831,20 @@ fn memory_at(address: usize) -> String {
     match module_of(address) {
         Some(module) if info.Type == MEM_IMAGE => format!("{protect}, in {module}"),
         _ => protect,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::notes_text;
+
+    #[test]
+    fn notes_text_prints_the_kind_and_value() {
+        larp_core::notes::record(larp_core::notes::SHADER_CACHE_MISS, 0x12ab_34cd);
+        let text = notes_text();
+        assert!(
+            text.contains("note shader-cache-miss 0x12ab34cd"),
+            "{text}"
+        );
     }
 }

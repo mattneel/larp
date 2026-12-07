@@ -149,6 +149,8 @@ fn thunks(block: *mut u8, index: u32) -> Result<usize> {
         );
     }
     // The block now contains executable code; flush it before the first call.
+    // SAFETY: `block` is our committed page of 4096 bytes; flushing it for
+    // the current-process pseudo-handle only reads that range.
     unsafe {
         FlushInstructionCache(GetCurrentProcess(), block as _, 4096);
     }

@@ -167,13 +167,16 @@ fn map_stage_to_output(point: [f32; 2], stage: (u32, u32), output: (u32, u32)) -
 unsafe extern "C" fn map_hover_coordinates(regs: *mut Regs) {
     // The title passes a temporary stack copy in r8, leaving the cursor's
     // stored coordinates and its drawing unchanged.
+    // SAFETY: `callhook`'s saved volatile registers.
     let at = unsafe { (*regs).r8 };
     let Some(&output) = larp_core::NATIVE_OUTPUT.get() else { return };
     let Some(stage) = larp_gpu::hud_layout::active_virtual_size()
         .or_else(|| crate::modules::d3d12x::selected_virtual_size(output)) else { return };
     if !ptr_ok(at) { return; }
     let point = at as *mut f32;
+    // SAFETY: `at` is the title's pointer-checked stack copy of two `f32`s.
     let converted = map_stage_to_output(unsafe { [point.read(), point.add(1).read()] }, stage, output);
+    // SAFETY: as above; the copy is the title's temporary, ours to rewrite.
     unsafe { point.write(converted[0]); point.add(1).write(converted[1]); }
 }
 

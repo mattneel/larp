@@ -66,8 +66,9 @@ fn rename_main_module(_name: &str) -> Option<()> {
 
 /// Keeps the main module under `LARP_HOST_NAME` until dropped (see `apply`).
 pub struct Guard {
+    /// Held for its `Drop`, which restores the names.
     #[cfg(windows)]
-    renamed: Option<imp::Renamed>,
+    _renamed: Option<imp::Renamed>,
     name: Option<String>,
 }
 
@@ -88,7 +89,7 @@ pub fn apply() -> Guard {
     let Some(name) = configured() else {
         return Guard {
             #[cfg(windows)]
-            renamed: None,
+            _renamed: None,
             name: None,
         };
     };
@@ -101,7 +102,7 @@ pub fn apply() -> Guard {
     Guard {
         name: renamed.is_some().then_some(name),
         #[cfg(windows)]
-        renamed,
+        _renamed: renamed,
     }
 }
 
@@ -152,8 +153,12 @@ mod imp {
                 )
             };
             // SAFETY: the two have the signatures above.
-            let (lock, unlock): (LockFn, UnlockFn) =
-                unsafe { (std::mem::transmute(lock), std::mem::transmute(unlock)) };
+            let (lock, unlock): (LockFn, UnlockFn) = unsafe {
+                (
+                    std::mem::transmute::<unsafe extern "system" fn() -> isize, LockFn>(lock),
+                    std::mem::transmute::<unsafe extern "system" fn() -> isize, UnlockFn>(unlock),
+                )
+            };
             let mut cookie = 0usize;
             // SAFETY: flags 0 (wait, return status), no state out.
             let status = unsafe { lock(0, std::ptr::null_mut(), &mut cookie) };

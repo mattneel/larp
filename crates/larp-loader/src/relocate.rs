@@ -425,3 +425,90 @@ pub unsafe fn function_ends(base: usize, starts: &[u32]) -> Vec<Option<u32>> {
         })
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `(rva, len)` of each range in the caller's order, as [`search`]
+    /// gives them to [`holder`]: with their index, sorted by offset.
+    fn ranges(moved: &[(u32, u32)]) -> Vec<(u32, u32, usize)> {
+        let mut ranges: Vec<(u32, u32, usize)> = moved.iter().enumerate().map(|(i, &(rva, len))| (rva, len, i)).collect();
+        ranges.sort_unstable();
+        ranges
+    }
+
+    #[test]
+    fn holder_of_no_ranges_is_none() {
+        for rva in [0, 1, 0x1000, u32::MAX] {
+            assert_eq!(holder(&[], rva), None, "{rva:#x}");
+        }
+    }
+
+    #[test]
+    fn holder_bounds_of_one_range() {
+        let r = ranges(&[(0x1000, 0x20)]);
+        assert_eq!(holder(&r, 0), None);
+        assert_eq!(holder(&r, 0xfff), None);
+        assert_eq!(holder(&r, 0x1000), Some(0));
+        assert_eq!(holder(&r, 0x1010), Some(0));
+        assert_eq!(holder(&r, 0x101f), Some(0));
+        assert_eq!(holder(&r, 0x1020), None);
+        assert_eq!(holder(&r, u32::MAX), None);
+    }
+
+    #[test]
+    fn holder_of_adjacent_ranges_and_a_gap() {
+        let r = ranges(&[(0x1000, 0x10), (0x1010, 0x8), (0x2000, 0x100)]);
+        assert_eq!(holder(&r, 0x100f), Some(0));
+        assert_eq!(holder(&r, 0x1010), Some(1));
+        assert_eq!(holder(&r, 0x1017), Some(1));
+        // The gap between the second and the third.
+        assert_eq!(holder(&r, 0x1018), None);
+        assert_eq!(holder(&r, 0x1800), None);
+        assert_eq!(holder(&r, 0x1fff), None);
+        assert_eq!(holder(&r, 0x2000), Some(2));
+        assert_eq!(holder(&r, 0x20ff), Some(2));
+        assert_eq!(holder(&r, 0x2100), None);
+    }
+
+    #[test]
+    fn holder_answers_with_the_callers_index_after_sorting() {
+        // Given out of order: the index is the place in `moved`, not in
+        // the sorted list.
+        let r = ranges(&[(0x3000, 0x40), (0x1000, 0x10), (0x2000, 0x8)]);
+        assert_eq!(r, [(0x1000, 0x10, 1), (0x2000, 0x8, 2), (0x3000, 0x40, 0)]);
+        assert_eq!(holder(&r, 0x0fff), None);
+        assert_eq!(holder(&r, 0x1000), Some(1));
+        assert_eq!(holder(&r, 0x100f), Some(1));
+        assert_eq!(holder(&r, 0x1010), None);
+        assert_eq!(holder(&r, 0x2000), Some(2));
+        assert_eq!(holder(&r, 0x2007), Some(2));
+        assert_eq!(holder(&r, 0x2008), None);
+        assert_eq!(holder(&r, 0x3000), Some(0));
+        assert_eq!(holder(&r, 0x303f), Some(0));
+        assert_eq!(holder(&r, 0x3040), None);
+    }
+
+    #[test]
+    fn holder_of_an_empty_range_holds_nothing() {
+        let r = ranges(&[(0x1000, 0)]);
+        assert_eq!(holder(&r, 0xfff), None);
+        assert_eq!(holder(&r, 0x1000), None);
+        assert_eq!(holder(&r, 0x1001), None);
+    }
+
+    #[test]
+    fn holder_at_the_top_of_the_offsets() {
+        // The candidate search hands it wrapped sums: the last offsets must
+        // neither overflow nor be held by a range that ends before them.
+        let r = ranges(&[(0xffff_ff00, 0xff)]);
+        assert_eq!(holder(&r, 0xffff_ff00), Some(0));
+        assert_eq!(holder(&r, 0xffff_fffe), Some(0));
+        assert_eq!(holder(&r, u32::MAX), None);
+        let r = ranges(&[(0x10, 0x10), (0xffff_ff00, 0x100)]);
+        assert_eq!(holder(&r, u32::MAX), Some(1));
+        assert_eq!(holder(&r, 0x1f), Some(0));
+        assert_eq!(holder(&r, 0x20), None);
+    }
+}

@@ -212,12 +212,12 @@ fn give(wanted: u8) {
                 use_min_queue_time: 0,
                 reserved: [0; 30],
             };
-            // SAFETY: the host device and a structure of the version it
-            // names. The mode is the device's: a swap chain made later
-            // takes it.
             let status = if api.streamline {
                 crate::slfg::reflex_set(u32::from(on) + u32::from(boost))
             } else {
+                // SAFETY: the host device and a structure of the version it
+                // names. The mode is the device's: a swap chain made later
+                // takes it.
                 unsafe { (api.set_sleep_mode)(api.device as *mut c_void, &mut mode) }
             };
             if status != 0 {

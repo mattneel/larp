@@ -30,6 +30,8 @@ fn load_library(path: &Path) -> Result<(), u32> {
     // SAFETY: NUL-terminated UTF-16 path.
     let handle = unsafe { LoadLibraryW(wide.as_ptr()) };
     if handle.is_null() {
+        // SAFETY: no precondition; it reads this thread's last error, the
+        // failed LoadLibraryW's.
         Err(unsafe { GetLastError() })
     } else {
         Ok(())

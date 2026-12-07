@@ -48,11 +48,13 @@ fn check_ram_below_rated() -> Option<(u16, u16)> {
             size: u32,
         ) -> u32;
     }
+    // SAFETY: a null buffer of size 0 only asks for the size the table needs.
     let size = unsafe { GetSystemFirmwareTable(RSMB, 0, std::ptr::null_mut(), 0) };
     if !(16..=4 * 1024 * 1024).contains(&size) {
         return None;
     }
     let mut buf = vec![0u8; size as usize];
+    // SAFETY: `buf` is our own buffer of `size` writable bytes.
     let got = unsafe { GetSystemFirmwareTable(RSMB, 0, buf.as_mut_ptr(), size) };
     if got < 16 || got > size {
         return None;

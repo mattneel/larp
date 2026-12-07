@@ -1986,6 +1986,7 @@ pub fn register_raw_mouse(hwnd: windows_sys::Win32::Foundation::HWND) {
         dwFlags: 0,
         hwndTarget: hwnd,
     };
+    // SAFETY: one RAWINPUTDEVICE that outlives the call, with its size.
     let ok = unsafe { RegisterRawInputDevices(&rid, 1, size_of::<RAWINPUTDEVICE>() as u32) };
     if ok == 0 {
         tracing::warn!("mouse: RegisterRawInputDevices failed");
@@ -2002,6 +2003,7 @@ fn clip_cursor_to_client_center(hwnd: windows_sys::Win32::Foundation::HWND) {
     use windows_sys::Win32::Foundation::{POINT, RECT};
     use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
     use windows_sys::Win32::UI::WindowsAndMessaging::{ClipCursor, GetClientRect, SetCursorPos};
+    // SAFETY: cursor calls on locals that outlive them; a stale `hwnd` only fails.
     unsafe {
         let mut rc = RECT::default();
         if GetClientRect(hwnd, &mut rc) == 0 {
@@ -2030,6 +2032,7 @@ pub fn set_capture(hwnd: windows_sys::Win32::Foundation::HWND, capture: bool) {
     if prev == capture {
         return;
     }
+    // SAFETY: cursor show/clip calls; a null clip releases the cursor.
     unsafe {
         if capture {
             clip_cursor_to_client_center(hwnd);
@@ -2254,6 +2257,8 @@ pub fn handle_window_message(
             }
             let mut raw = std::mem::MaybeUninit::<RAWINPUT>::zeroed();
             let mut size = size_of::<RAWINPUT>() as u32;
+            // SAFETY: `raw` is a writable RAWINPUT and `size` its byte size;
+            // `lparam` is this WM_INPUT's HRAWINPUT.
             let got = unsafe {
                 GetRawInputData(
                     lparam as HRAWINPUT,
@@ -2264,8 +2269,10 @@ pub fn handle_window_message(
                 )
             };
             if got != u32::MAX {
+                // SAFETY: zero-initialised, and all-zero is a valid RAWINPUT (plain data).
                 let raw = unsafe { raw.assume_init() };
-                if raw.header.dwType == RIM_TYPEMOUSE as u32 {
+                if raw.header.dwType == RIM_TYPEMOUSE {
+                    // SAFETY: the header says mouse, so `data` holds a RAWMOUSE.
                     let m = unsafe { raw.data.mouse };
                     if (m.usFlags & 1) == 0 {
                         // Relative motion
@@ -2688,9 +2695,7 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
     // is not itself bound to a mouse button, so rebinding a trigger frees
     // the mouse button it used to own.
     let bound_trigger = |vk: u8, hard_bit: u32| -> f32 {
-        if bound_vk_held(keys, mb, vk) {
-            1.0
-        } else if !is_mouse_vk(vk) && mb & hard_bit != 0 {
+        if bound_vk_held(keys, mb, vk) || (!is_mouse_vk(vk) && mb & hard_bit != 0) {
             1.0
         } else {
             0.0

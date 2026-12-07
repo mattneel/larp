@@ -609,6 +609,7 @@ unsafe fn capture(base: usize, list: *const std::ffi::c_void) {
     // SAFETY: the title passes this layout.
     let objects =
         unsafe { std::ptr::read_unaligned(list.cast::<*const *const std::ffi::c_void>()) };
+    // SAFETY: as above: the count at +8.
     let count = unsafe { std::ptr::read_unaligned((list as *const u8).add(8).cast::<u32>()) };
     if objects.is_null() || count == 0 || count > 64 {
         return;
@@ -635,12 +636,15 @@ unsafe fn capture(base: usize, list: *const std::ffi::c_void) {
         if !in_image(getter, 1) {
             continue;
         }
+        // SAFETY: `getter` is a code address in the title image, the vtable's
+        // type getter of this signature.
         let getter: unsafe extern "system" fn(*const std::ffi::c_void) -> i32 =
             unsafe { std::mem::transmute(getter) };
         // SAFETY: a method of this object's vtable.
         let ty = unsafe { getter(object) };
         // SAFETY: the object has its target at +8 and its values from +0x10.
         let target = unsafe { std::ptr::read_unaligned((object as *const u8).add(8).cast::<u32>()) };
+        // SAFETY: as above: the values from +0x10.
         let values = unsafe { std::ptr::read_unaligned((object as *const u8).add(0x10).cast::<[u8; 16]>()) };
         note_target(ty, target);
         // Targets: 0 and 1 the rumble motors (they reach the pad as rumble
@@ -1224,6 +1228,7 @@ mod host {
             let mut caps = HIDP_CAPS::default();
             // SAFETY: `data` was obtained above and is released after its last use.
             let status = unsafe { HidP_GetCaps(data, &mut caps) };
+            // SAFETY: `data` from HidD_GetPreparsedData above, freed once after its last use.
             unsafe { HidD_FreePreparsedData(data) };
             if status != HIDP_STATUS_SUCCESS
                 || caps.InputReportByteLength == 0

@@ -354,6 +354,10 @@ impl LoadedImage {
     /// No title thread runs yet, and the slot's page is readable.
     pub unsafe fn read_pointer(&self, rva: u32) -> Result<usize, SlotError> {
         let slot = self.pointer_slot(rva)?;
+        // SAFETY: `pointer_slot` checked that the 8 bytes lie inside the mapped
+        // image (alive while `self` holds the module), are 8-byte aligned and
+        // sit in a data section; the caller promises the page is readable and
+        // no title thread writes the slot concurrently.
         Ok(unsafe { slot.read_volatile() })
     }
 
@@ -364,6 +368,9 @@ impl LoadedImage {
     /// No title thread runs yet.
     pub unsafe fn write_pointer(&self, rva: u32, pointer: usize) -> Result<(), SlotError> {
         let slot = self.pointer_slot(rva)?;
+        // SAFETY: `pointer_slot` checked that `slot` is an 8-byte-aligned data
+        // slot inside the mapped image; the caller promises no title thread
+        // runs yet, so nothing else touches it.
         unsafe { write_slot(slot, rva, pointer) }
     }
 
@@ -534,16 +541,29 @@ pub enum SlotError {
     Unwritable { rva: u32, error: std::io::Error },
 }
 
+/// Writes `value` into the pointer slot at `slot`, making its page
+/// writable for the write and restoring the old protection after.
+///
+/// # Safety
+/// `slot` is an 8-byte-aligned pointer slot inside a mapped image (as
+/// [`LoadedImage::pointer_slot`] checks), and no other thread reads or
+/// writes it concurrently.
 unsafe fn write_slot(slot: *mut usize, rva: u32, value: usize) -> Result<(), SlotError> {
     let mut old = 0;
+    // SAFETY: the caller's slot is 8 mapped bytes in the image (aligned, so
+    // within one page); `old` is a valid out-parameter.
     if unsafe { VirtualProtect(slot as *const c_void, 8, PAGE_READWRITE, &mut old) } == 0 {
         return Err(SlotError::Unwritable {
             rva,
             error: std::io::Error::last_os_error(),
         });
     }
+    // SAFETY: the slot is mapped, aligned and now writable; the caller
+    // promises no concurrent access.
     unsafe { slot.write_volatile(value) };
     let mut ignored = 0;
+    // SAFETY: the same 8 mapped bytes as above, back to their old
+    // protection; `ignored` is a valid out-parameter.
     unsafe { VirtualProtect(slot as *const c_void, 8, old, &mut ignored) };
     Ok(())
 }

@@ -441,7 +441,10 @@ fn transition(
         Type: D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
         Anonymous: D3D12_RESOURCE_BARRIER_0 {
             Transition: ManuallyDrop::new(D3D12_RESOURCE_TRANSITION_BARRIER {
-                // The raw barrier borrows the resource; the fixture owns it.
+                // SAFETY: `ID3D12Resource` is a transparent non-null COM pointer, so its bits are
+                // a valid `Option<ID3D12Resource>`. The copy takes no reference and `ManuallyDrop`
+                // never releases one, and the fixture's `buffer` outlives this barrier, which is
+                // only recorded below.
                 pResource: ManuallyDrop::new(unsafe { std::mem::transmute_copy(buffer) }),
                 Subresource: D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
                 StateBefore: before,

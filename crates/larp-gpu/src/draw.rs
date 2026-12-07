@@ -450,6 +450,7 @@ pub(crate) struct State {
     persistent: crate::host::FastMap<u32, Box<Built>>,
     /// Recycled [`Built`] allocations for [`State::persistent`], capped so
     /// idle lists do not retain per-table scratch buffers indefinitely.
+    #[allow(clippy::vec_box)] // the pool recycles the boxes `persistent` holds
     built_pool: Vec<Box<Built>>,
     /// What stands in a list's place while [`State::stand`] has it: a list
     /// is taken out and put back by its pointer, at every bind of a table.

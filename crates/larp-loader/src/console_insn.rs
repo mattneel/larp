@@ -819,3 +819,336 @@ unsafe fn jump_over(at: u64, len: usize) -> bool {
     REPLACING.store(false, std::sync::atomic::Ordering::Release);
     replaced
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Where the decoded bytes lie: high enough that a wrong `next` or
+    /// branch target cannot pass as an offset from zero.
+    const IP: u64 = 0x1_4000_1000;
+
+    /// The title's zeroing loop, its limit in R9.
+    const ZERO_LOOP: [u8; 12] = [
+        0x0f, 0x01, 0xfc, // clzero
+        0x48, 0x83, 0xc0, 0x40, // add rax, 40h
+        0x4c, 0x39, 0xc8, // cmp rax, r9
+        0x72, 0xf4, // jb (the clzero)
+    ];
+
+    /// A whole instruction of `len` bytes at [`IP`].
+    fn whole(op: Option<Op>, len: u64) -> Decoded {
+        Decoded {
+            op,
+            next: IP + len,
+            short: false,
+        }
+    }
+
+    #[test]
+    fn clzero_with_and_without_address_size_prefix() {
+        // Something other than the loop follows.
+        assert_eq!(
+            classify(&[0x0f, 0x01, 0xfc, 0x90], IP),
+            whole(Some(Op::Clzero { addr32: false }), 3)
+        );
+        // Nothing follows: the loop may, beyond the bytes.
+        assert_eq!(
+            classify(&[0x0f, 0x01, 0xfc], IP),
+            Decoded {
+                op: Some(Op::Clzero { addr32: false }),
+                next: IP + 3,
+                short: true,
+            }
+        );
+        // a32: the address is EAX, and no loop is looked for.
+        let mut a32 = vec![0x67];
+        a32.extend_from_slice(&ZERO_LOOP);
+        assert_eq!(classify(&a32, IP), whole(Some(Op::Clzero { addr32: true }), 4));
+    }
+
+    #[test]
+    fn zero_loop_is_recognised_whole() {
+        assert_eq!(
+            classify(&ZERO_LOOP, IP),
+            whole(Some(Op::ZeroLoop { limit: 9 }), 12)
+        );
+        // With `cmp rax, rcx` and the long form of `add`.
+        let rcx = [
+            0x0f, 0x01, 0xfc, // clzero
+            0x48, 0x81, 0xc0, 0x40, 0x00, 0x00, 0x00, // add rax, 40h (imm32)
+            0x48, 0x39, 0xc8, // cmp rax, rcx
+            0x72, 0xf1, // jb (the clzero)
+        ];
+        assert_eq!(classify(&rcx, IP), whole(Some(Op::ZeroLoop { limit: 1 }), 15));
+    }
+
+    #[test]
+    fn zero_loop_cut_short_or_different_is_a_lone_clzero() {
+        let lone = whole(Some(Op::Clzero { addr32: false }), 3);
+        let short = Decoded { short: true, ..lone };
+        // The bytes end inside the `add`, the `cmp` or the `jb`.
+        for end in [5, 9, 11] {
+            assert_eq!(classify(&ZERO_LOOP[..end], IP), short, "{end}");
+        }
+        // `jb` to the `add`, not the `clzero`.
+        let mut elsewhere = ZERO_LOOP;
+        elsewhere[11] = 0xf7;
+        assert_eq!(classify(&elsewhere, IP), lone);
+        // `add rax, 20h`.
+        let mut half = ZERO_LOOP;
+        half[6] = 0x20;
+        assert_eq!(classify(&half, IP), lone);
+        // `add rcx, 40h`.
+        let mut rcx = ZERO_LOOP;
+        rcx[5] = 0xc1;
+        assert_eq!(classify(&rcx, IP), lone);
+        // `cmp rax, rax` has no limit register.
+        let mut itself = ZERO_LOOP;
+        itself[7..10].copy_from_slice(&[0x48, 0x39, 0xc0]);
+        assert_eq!(classify(&itself, IP), lone);
+        // `jae` instead of `jb`.
+        let mut jae = ZERO_LOOP;
+        jae[10] = 0x73;
+        assert_eq!(classify(&jae, IP), lone);
+    }
+
+    #[test]
+    fn rdpru_rdpid_monitorx_mwaitx() {
+        assert_eq!(classify(&[0x0f, 0x01, 0xfd], IP), whole(Some(Op::Rdpru), 3));
+        // rdpid rax
+        assert_eq!(
+            classify(&[0xf3, 0x0f, 0xc7, 0xf8], IP),
+            whole(Some(Op::Rdpid { reg: 0 }), 4)
+        );
+        // rdpid r10
+        assert_eq!(
+            classify(&[0xf3, 0x41, 0x0f, 0xc7, 0xfa], IP),
+            whole(Some(Op::Rdpid { reg: 10 }), 5)
+        );
+        assert_eq!(classify(&[0x0f, 0x01, 0xfa], IP), whole(Some(Op::Monitorx), 3));
+        // a32 monitorx (EAX)
+        assert_eq!(
+            classify(&[0x67, 0x0f, 0x01, 0xfa], IP),
+            whole(Some(Op::Monitorx), 4)
+        );
+        assert_eq!(classify(&[0x0f, 0x01, 0xfb], IP), whole(Some(Op::Mwaitx), 3));
+    }
+
+    #[test]
+    fn clwb_plain_or_not() {
+        // clwb [rax]
+        assert_eq!(
+            classify(&[0x66, 0x0f, 0xae, 0x30], IP),
+            whole(Some(Op::Clwb { plain: true }), 4)
+        );
+        // clwb [r8+8]: a REX prefix is still plain.
+        assert_eq!(
+            classify(&[0x66, 0x41, 0x0f, 0xae, 0x70, 0x08], IP),
+            whole(Some(Op::Clwb { plain: true }), 6)
+        );
+        // clwb [eax]: an address-size prefix is not.
+        assert_eq!(
+            classify(&[0x67, 0x66, 0x0f, 0xae, 0x30], IP),
+            whole(Some(Op::Clwb { plain: false }), 5)
+        );
+        // Without 66 the same bytes are xsaveopt; with a register operand,
+        // not clwb either.
+        assert_eq!(classify(&[0x0f, 0xae, 0x30], IP).op, None);
+        assert_eq!(classify(&[0x66, 0x0f, 0xae, 0xf0], IP).op, None);
+    }
+
+    #[test]
+    fn sse4a_extrq_and_insertq() {
+        // extrq xmm1, 4, 8
+        assert_eq!(
+            classify(&[0x66, 0x0f, 0x78, 0xc1, 0x04, 0x08], IP),
+            whole(
+                Some(Op::Extrq {
+                    dst: 1,
+                    field: Field::Immediate { len: 4, index: 8 },
+                }),
+                6
+            )
+        );
+        // extrq xmm9, xmm3
+        assert_eq!(
+            classify(&[0x66, 0x44, 0x0f, 0x79, 0xcb], IP),
+            whole(
+                Some(Op::Extrq {
+                    dst: 9,
+                    field: Field::Register(3),
+                }),
+                5
+            )
+        );
+        // insertq xmm1, xmm2, 5, 3
+        assert_eq!(
+            classify(&[0xf2, 0x0f, 0x78, 0xca, 0x05, 0x03], IP),
+            whole(
+                Some(Op::Insertq {
+                    dst: 1,
+                    src: 2,
+                    field: Field::Immediate { len: 5, index: 3 },
+                }),
+                6
+            )
+        );
+        // insertq xmm4, xmm13
+        assert_eq!(
+            classify(&[0xf2, 0x41, 0x0f, 0x79, 0xe5], IP),
+            whole(
+                Some(Op::Insertq {
+                    dst: 4,
+                    src: 13,
+                    field: Field::Register(13),
+                }),
+                5
+            )
+        );
+        // The second immediate is missing.
+        let cut = classify(&[0x66, 0x0f, 0x78, 0xc1, 0x04], IP);
+        assert_eq!((cut.op, cut.short), (None, true));
+    }
+
+    #[test]
+    fn ud2_and_others_are_left_to_the_caller() {
+        assert_eq!(classify(&[0x0f, 0x0b], IP), whole(None, 2));
+        assert_eq!(classify(&[0x90], IP), whole(None, 1));
+        let nothing = classify(&[], IP);
+        assert_eq!((nothing.op, nothing.short), (None, true));
+    }
+
+    #[test]
+    fn replaced_clwb_is_a_short_jump_over_one() {
+        // Targets 4 and 15 bytes on: the ends a clwb can have.
+        assert_eq!(classify(&[0xeb, 0x02], IP), whole(Some(Op::Replaced), 2));
+        assert_eq!(classify(&[0xeb, 0x0d], IP), whole(Some(Op::Replaced), 2));
+        // 3 and 16 bytes on, and backwards: not.
+        assert_eq!(classify(&[0xeb, 0x01], IP), whole(None, 2));
+        assert_eq!(classify(&[0xeb, 0x0e], IP), whole(None, 2));
+        assert_eq!(classify(&[0xeb, 0xfe], IP), whole(None, 2));
+        // Not the two-byte form.
+        assert_eq!(classify(&[0xe9, 0x03, 0x00, 0x00, 0x00], IP), whole(None, 5));
+    }
+
+    #[test]
+    fn register_numbers() {
+        assert_eq!(gpr_number(Register::RAX), Some(0));
+        assert_eq!(gpr_number(Register::R15), Some(15));
+        assert_eq!(gpr_number(Register::EAX), None);
+        assert_eq!(xmm_number(Register::XMM0), Some(0));
+        assert_eq!(xmm_number(Register::XMM15), Some(15));
+        assert_eq!(xmm_number(Register::XMM16), None);
+        assert_eq!(xmm_number(Register::YMM1), None);
+    }
+
+    #[test]
+    fn bit_fields() {
+        assert_eq!(field_mask(0), u64::MAX);
+        assert_eq!(field_mask(64), u64::MAX);
+        assert_eq!(field_mask(1), 1);
+        assert_eq!(field_mask(4), 0xf);
+        assert_eq!(field_mask(63), u64::MAX >> 1);
+        // Only the low six bits count.
+        assert_eq!(field_mask(0x44), 0xf);
+
+        let v = 0x1234_5678_9abc_def0;
+        assert_eq!(extrq(v, 8, 4), 0xef);
+        assert_eq!(extrq(v, 0, 0), v);
+        assert_eq!(extrq(v, 4, 64 + 4), 0xf);
+        // Past bit 63: the bits up to it.
+        assert_eq!(extrq(v, 16, 56), 0x12);
+
+        assert_eq!(insertq(u64::MAX, 0, 8, 4), 0xffff_ffff_ffff_f00f);
+        assert_eq!(insertq(0x1111_1111_1111_1111, 0xabcd, 8, 8), 0x1111_1111_1111_cd11);
+        assert_eq!(insertq(v, 0x55, 0, 0), 0x55);
+        // Past bit 63: dropped.
+        assert_eq!(insertq(0, 0xabcd, 8, 60), 0xd000_0000_0000_0000);
+
+        assert_eq!(field_of(0x0804), (4, 8));
+        assert_eq!(field_of(0xffff_ffff_ffff_c1c2), (2, 1));
+    }
+
+    #[test]
+    fn cmp_flags_as_the_processor_sets_them() {
+        assert_eq!(cmp_flags(5, 5), ZF | PF);
+        assert_eq!(cmp_flags(0, 1), CF | PF | AF | SF);
+        assert_eq!(cmp_flags(1 << 63, 1), PF | AF | OF);
+        assert_eq!(cmp_flags(0x2040, 0x1000), 0);
+    }
+
+    #[test]
+    fn zero_loop_runs() {
+        // To the limit.
+        assert_eq!(
+            zero_loop_run(0x1000, 0x1100, 100),
+            Run { iterations: 4, rax: 0x1100, flags: ZF | PF, more: false }
+        );
+        // Stopped by `max`.
+        assert_eq!(
+            zero_loop_run(0x1000, 0x1100, 3),
+            Run { iterations: 3, rax: 0x10c0, flags: CF | PF | SF, more: true }
+        );
+        // A limit between lines: the last line passes it.
+        assert_eq!(
+            zero_loop_run(0x1010, 0x1100, 100),
+            Run { iterations: 4, rax: 0x1110, flags: 0, more: false }
+        );
+        // Already at or past the limit: one iteration, as the processor runs.
+        assert_eq!(
+            zero_loop_run(0x2000, 0x1000, 100),
+            Run { iterations: 1, rax: 0x2040, flags: 0, more: false }
+        );
+        // RAX wraps to 0, which is below the limit: the loop goes on.
+        assert_eq!(
+            zero_loop_run(0xffff_ffff_ffff_ffc0, u64::MAX, 10),
+            Run { iterations: 1, rax: 0, flags: CF | AF, more: true }
+        );
+    }
+
+    #[test]
+    fn regions_bounds_uses_and_eviction() {
+        let mut r = Regions::EMPTY;
+        assert_eq!(r.find(0x1000), None);
+        r.remember(0x1000, 0x3000);
+        assert_eq!(r.find(0xfff), None);
+        assert_eq!(r.find(0x1000), Some(0x3000));
+        assert_eq!(r.find(0x2fff), Some(0x3000));
+        assert_eq!(r.find(0x3000), None);
+
+        let mut r = Regions::EMPTY;
+        r.remember(0x1000, 0x2000);
+        for _ in 0..REGION_USES {
+            assert_eq!(r.find(0x1800), Some(0x2000));
+        }
+        assert_eq!(r.find(0x1800), None);
+
+        // A fifth region takes the first one's slot.
+        let mut r = Regions::EMPTY;
+        for i in 1..=5u64 {
+            r.remember(i << 16, (i << 16) + 0x1000);
+        }
+        assert_eq!(r.find(1 << 16), None);
+        for i in 2..=5u64 {
+            assert_eq!(r.find(i << 16), Some((i << 16) + 0x1000), "{i}");
+        }
+    }
+
+    #[test]
+    fn answers_kept_and_replaced_oldest_first() {
+        let mut a = Answers::EMPTY;
+        assert_eq!(a.get(0x10), None);
+        a.put(0x10, true);
+        a.put(0x20, false);
+        assert_eq!(a.get(0x10), Some(true));
+        assert_eq!(a.get(0x20), Some(false));
+        assert_eq!(a.get(0x30), None);
+        a.put(0x30, true);
+        a.put(0x40, true);
+        a.put(0x50, false);
+        assert_eq!(a.get(0x10), None);
+        assert_eq!(a.get(0x20), Some(false));
+        assert_eq!(a.get(0x50), Some(false));
+    }
+}

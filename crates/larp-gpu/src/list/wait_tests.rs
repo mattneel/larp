@@ -27,14 +27,16 @@ struct GuestObject(This);
 
 impl GuestObject {
     fn slot(&self, index: usize) -> *const () {
-        // All object pointers are live, and the test names slots in the
-        // applicable guest interface table.
+        // SAFETY: all object pointers are live, and the test names slots in
+        // the applicable guest interface table.
         unsafe { *(*self.0).table().add(index) }
     }
 }
 
 impl Drop for GuestObject {
     fn drop(&mut self) {
+        // SAFETY: slot 2 of a live object's table is its IUnknown Release,
+        // of this signature.
         let release: extern "system" fn(This) -> u32 = unsafe { transmute(self.slot(2)) };
         release(self.0);
     }
@@ -74,8 +76,9 @@ fn list(kind: u32, newer: bool) -> GuestObject {
         new_list(kind, allocator.0, null(), &LIST_IIDS[0], &mut result),
         S_OK
     );
-    // Select the guest interface independently of the global title profile.
-    // The test owns the only reference and restores its count below.
+    // SAFETY: `result` is the live list just made, a `List`. Select the guest
+    // interface independently of the global title profile. The test owns the
+    // only reference and restores its count below.
     unsafe {
         (*result.cast_mut().cast::<List>()).object = Object::new(if newer {
             &NEWER_LIST_FUNCTIONS
@@ -90,6 +93,8 @@ fn list(kind: u32, newer: bool) -> GuestObject {
 
 fn submit(queue: &GuestObject, list: &GuestObject) {
     assert_eq!(close(list.0), S_OK);
+    // SAFETY: slot 10 of a live queue's table is its ExecuteCommandLists
+    // (`crate::queue::execute`), of this signature.
     let execute: extern "system" fn(This, u32, *const This) = unsafe { transmute(queue.slot(10)) };
     execute(queue.0, 1, &list.0);
 }
@@ -128,6 +133,8 @@ impl GuestWords {
 
 fn submit_wait32(queue: &GuestObject, newer: bool, words: &'static GuestWords, mask: u32) {
     let list = list(DIRECT, newer);
+    // SAFETY: slot 71 (73 on a newer list) of a live list's table is its
+    // 32-bit `wait_value`, of this signature.
     let wait: extern "system" fn(This, u64, u32, u32, u32, u32) =
         unsafe { transmute(list.slot(if newer { 73 } else { 71 })) };
     wait(list.0, words.address(), EQUAL, 1, mask, 0);
@@ -184,6 +191,8 @@ fn check_gpu_producer(host: &Host, consumer: &GuestObject) {
         "cross-queue wait before the producer",
     );
 
+    // SAFETY: slot 69 of a live legacy list's table is its `write32`, of this
+    // signature.
     let write: extern "system" fn(This, u64, u32, u32, u32) =
         unsafe { transmute(producer_list.slot(69)) };
     write(producer_list.0, WORDS.address(), 0x1234_0001, 0, 0);
@@ -262,6 +271,8 @@ fn wait32_mask_on_guest_queues() {
 
     static WIDE: GuestWords = GuestWords::new(0x0000_0002_0000_0001);
     let wide_list = list(DIRECT, false);
+    // SAFETY: slot 72 of a live legacy list's table is its `wait_value64`, of
+    // this signature.
     let wait: extern "system" fn(This, u64, u32, u64, u32) =
         unsafe { transmute(wide_list.slot(72)) };
     let reference = 0x0000_0001_0000_0001;
