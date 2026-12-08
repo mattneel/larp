@@ -110,7 +110,8 @@ What follows from these lines:
 - In those sessions the card is the limit and the title's CPU side waits for it (the Reflex sleep).
   Section 4 (card time) is what sets the frame rate there. Sections 5 and 6 set hitches, and the frame rate
   once the card is no longer the limit.
-- All of the card's work runs on the graphics queue. The second host queue runs nothing (finding G1).
+- All of the card's work runs on the graphics queue. The second host queue runs nothing. With the title's
+  async compute on it runs 2.4-2.7 ms a frame, and the frame is no shorter (G1, measured since).
 - Card time is spread over hundreds of small translated dispatches, so what every dispatch and every
   translated instruction pays (G2, G3, G6) counts for more than any one program.
 
@@ -131,25 +132,27 @@ section 7 as the slowdown after playtime.
 
 ## 3. First to fix
 
-Ordered by the evidence that the cost is real on this machine, then by size.
+Ordered by the evidence that the cost is real on this machine, then by size. G1 stood first here. Measured
+since (section 4, G1), it is not a cost on this machine and is off this list.
 
 | # | finding | why first |
 |---|---|---|
-| 1 | G1 async compute switched off, one queue does everything | [log] the compute queue runs 0.00 ms while 17 ms of dispatches run in line with the draws |
-| 2 | G2, G3 wave-64 programs run as two wave-32 halves with group barriers; exactness emulated per instruction | [log] translated dispatches are 15.6 of 32 ms; [code] the barrier form is the default and the cheaper forms are hash-listed |
-| 3 | G6 barriers that drain the card around copies and constants | [log] about 1,900 dispatches a frame; each drain is paid per site |
-| 4 | G8 DLSS preset M | [log] 2.8 ms a frame, the largest single entry |
-| 5 | G4 diagnostics counters in release ray-tracing programs | pure waste inside the heaviest program (1.34 ms); a small edit |
-| 6 | S1 a draw waits on its thread for a pipeline to be made | [log] on; no limit on the wait |
-| 7 | S2, S3 settles and held submissions under process-wide locks | every waiter queues behind one lock |
-| 8 | S4-S7 streaming work on the frame's threads | this is what the code does more of when the camera moves (section 8) |
-| 9 | C1-C3 a lock and a copy per draw record, per descriptor write, per table entry | [log] the title's `ExecuteCommandLists` calls take 5-7 ms a frame inside the layer |
-| 10 | C10 title, recording and frame threads hard-bound to half the processors | [log] bound to 0-15 |
-| 11 | section 7: structures that only grow; audio decode on one thread | candidates for the slowdown after playtime; none shown by a log |
+| 1 | G2, G3 wave-64 programs run as two wave-32 halves with group barriers; exactness emulated per instruction | [log] translated dispatches are 15.6 of 32 ms; [code] the barrier form is the default and the cheaper forms are hash-listed |
+| 2 | G6 barriers that drain the card around copies and constants | [log] about 1,900 dispatches a frame; each drain is paid per site |
+| 3 | G8 DLSS preset M | [log] 2.8 ms a frame, the largest single entry |
+| 4 | G4 diagnostics counters in release ray-tracing programs | pure waste inside the heaviest program (1.34 ms); a small edit |
+| 5 | S1 a draw waits on its thread for a pipeline to be made | [log] on; no limit on the wait |
+| 6 | S2, S3 settles and held submissions under process-wide locks | every waiter queues behind one lock |
+| 7 | S4-S7 streaming work on the frame's threads | this is what the code does more of when the camera moves (section 8) |
+| 8 | C1-C3 a lock and a copy per draw record, per descriptor write, per table entry | [log] the title's `ExecuteCommandLists` calls take 5-7 ms a frame inside the layer |
+| 9 | C10 title, recording and frame threads hard-bound to half the processors | [log] bound to 0-15 |
+| 10 | section 7: structures that only grow; audio decode on one thread | candidates for the slowdown after playtime; none shown by a log |
 
 ## 4. Card time
 
 ### G1. The title's async compute is switched off, and its compute queues share one direct queue
+
+Measured after the audit. No gain is available here, and nothing was changed.
 
 - **Where.** `apps/larp/src/subrender.rs:828` ✔ patches "async compute's switch" to 0 whenever the added
   recording threads are placed (8 by default; line 692 ✔ logs "async compute off").
@@ -157,11 +160,42 @@ Ordered by the evidence that the cost is real on this machine, then by size.
   and puts all four title compute queues on it. `host.rs:10445-10458` ✔: every send of the layer's own to
   the graphics queue is ordered behind the newest compute flight, whether or not that flight names what
   the send writes.
-- **Cost.** [log] The compute queue ran 0.00 ms a frame: all 17 ms of dispatches run on the graphics
-  queue, one after another with the draws. What overlap would save is not in the code.
-- **Fix.** Keep the title's async compute with more than five recording threads (give the added threads the
-  graphics context only, or extend the 12 track slots). Make the second queue a compute queue. Order a
-  send behind a compute flight only when the flight names what the send writes.
+- **Why the two exclude each other** (decompiled from the title, build `b99f876b`). With the switch on,
+  `frame_run_render_phases` (image `+0x43c38a0`) makes each recording thread a second context, for
+  compute (`+0x1c2b790`). Every context of either kind takes one of 12 track indices when it is
+  constructed (`+0x5eb21b0`, from a mask set to `0xFFF` at `+0x247116e`). The index is the context's
+  block in every texture's state record, which is allocated as 12 blocks (`+0x48d790`), and its element
+  of the title's tables by context: 461 instructions in 128 functions read it (`ctx+0x12190`). The render
+  thread's context and five threads' two each take 11. A sixth thread's two do not fit.
+- **Measured.** Build `5e93cb0` with `LARP_CARD_TIMES`, in the world, standing where the save loads, the
+  first three minutes of each run, ms a frame (medians of the 5 s reports). The third run is a throwaway
+  build that leaves out every wait between the two queues the layer adds of its own.
+
+  | | 8 threads, async off (the default) | 5 threads, async on (the title as built) | 5 threads, async on, the layer's waits left out |
+  |---|---:|---:|---:|
+  | frame | 31.3 | 29.4 | 32.4 |
+  | graphics queue, work | 30.19 | 25.30 | 28.07 |
+  | compute queue, work | 0.00 | 2.39 | 2.55 |
+  | graphics queue idle between lists | 1.62 | 4.50 | 4.92 |
+  | of that, the next submission not yet sent | 0.37 | 1.55 | 2.14 |
+  | frame minus all card work | 1.1 | 1.7 | 1.8 |
+
+  The scene's own work differs from run to run (mesh draws 4.6-6.6 ms), so the last row is the one to
+  compare. In play with the title as built (diagnostics build, the layer's counters, per frame): 13
+  compute submissions; 9.0 waits put on the compute queue for the graphics queue, 5.8 of them the title's
+  own value waits, 0.8 the layer's sends, 2.3 a texture both touch; 3.6 waits put on the graphics queue
+  for compute flights, 2.6 the title's own, 1.0 the layer's sends.
+- **What follows.**
+  - The title sends 2.4-2.7 ms of its dispatches a frame to async compute, not the 17 ms this entry implied.
+  - With it on, the graphics queue stands idle about 3 ms a frame longer: the five threads hand over the
+    next submission later (+1.2 to 1.8 ms), and the title's own waits hold the graphics queue for compute
+    results.
+  - The default, 8 threads with async compute off, is 0.6 ms a frame ahead of the title as built.
+  - The layer's own waits between the queues are not what prevents overlap: leaving them out changes
+    nothing.
+- **Not done.** 8 threads with async compute on needs 17 track indices where the title has 12: every table
+  the 461 instructions index moved, and every texture's state record grown. The bound of what that could
+  gain is the compute queue's 2.4-2.7 ms less the title's own waits, under 2 ms a frame.
 
 ### G2. Console wave-64 compute programs run as two host waves of 32 with group barriers
 

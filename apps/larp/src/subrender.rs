@@ -35,10 +35,16 @@
 //!    done right after its last (`larp_loader::call_after`): the same
 //!    call, or a copy of the last element where the title makes them alike.
 //!
-//! Async compute is turned off by the title's own switch: each recording
-//! thread would have a second context for it, and the title has twelve
-//! track slots for all its contexts (the render thread's and five threads'
-//! two each are eleven).
+//! Async compute is turned off by the title's own switch. With it on, each
+//! recording thread is made a second context, for compute, and every
+//! context of either kind takes one of the title's twelve track indices
+//! when it is constructed: its block in every texture's state record,
+//! allocated as twelve blocks, and its element of the title's tables by
+//! context, which 461 instructions index. The render thread's context and
+//! five threads' two each take eleven; a sixth thread's two do not fit.
+//! What the switch moves to the compute queues is 2.4 to 2.7 ms of
+//! dispatches a frame, and eight threads without it measured no slower
+//! than five with it (`docs/performance-audit.md`, G1).
 //!
 //! After the arrays are moved, a step that fails leaves the title's count
 //! at five: the moved arrays alone change nothing it does.
