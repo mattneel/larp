@@ -19,6 +19,7 @@ mod nvprofile;
 mod pieces;
 mod run;
 mod shader;
+mod shaderdump;
 mod subrender;
 mod translate;
 mod ziplogs;
@@ -127,6 +128,35 @@ enum Command {
         /// Print one line per program and outcome.
         #[arg(long)]
         list: bool,
+        /// Worker threads (default: every logical core).
+        #[arg(long)]
+        jobs: Option<std::num::NonZeroUsize>,
+    },
+    /// Translate the shader containers found and write each one's DXIL
+    /// under the hash the logs name it by (`<hash>.<stage>.dxil`), with an
+    /// index of all of them (`index.tsv`). A run's
+    /// `cache\pipelines\created-shaders.bin` holds every container the
+    /// title made. `LARP_HOST_MAX_WAVE=32` translates as for a card whose
+    /// waves have 32 lanes (NVIDIA, Intel), as it does for `translate`.
+    ShaderDump {
+        paths: Vec<PathBuf>,
+        /// The folder the files go to (made if it is not there).
+        #[arg(long, value_name = "FOLDER")]
+        out: PathBuf,
+        /// Only the containers of these hashes (16 hex digits, as the log
+        /// and `LARP_CARD_TIMES`' rows name them); may be given more than
+        /// once. Without it, every container found.
+        #[arg(long = "hash", value_name = "HASH")]
+        hashes: Vec<String>,
+        /// Also write each console container (`<hash>.container`, which
+        /// `shader-info --disasm` reads).
+        #[arg(long)]
+        containers: bool,
+        /// Also write each DXIL's disassembly (`<hash>.<stage>.ll`), by
+        /// `dxc.exe -dumpbin` (the one beside the validator: `LARP_DXIL`,
+        /// else the newest Windows SDK's).
+        #[arg(long)]
+        disasm: bool,
         /// Worker threads (default: every logical core).
         #[arg(long)]
         jobs: Option<std::num::NonZeroUsize>,
@@ -248,6 +278,21 @@ fn main() -> Result<()> {
                 larp_hle::translate_as_host(n);
             }
             translate::run(paths, validate, pipelines, list, jobs.map(std::num::NonZeroUsize::get))
+        }
+        Command::ShaderDump {
+            paths,
+            out,
+            hashes,
+            containers,
+            disasm,
+            jobs,
+        } => {
+            // As for `translate`: the view heap's cap of the host translated for.
+            if let Some(n) = view_limit_from_env(std::env::var("LARP_VIEW_LIMIT").ok().as_deref()) {
+                larp_hle::translate_as_host(n);
+            }
+            let jobs = jobs.map(std::num::NonZeroUsize::get);
+            shaderdump::run(paths, shaderdump::Options { out, hashes, containers, disasm, jobs })
         }
         Command::Run {
             exe,

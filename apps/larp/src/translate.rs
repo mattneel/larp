@@ -823,7 +823,7 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 /// Parses the `LARP_HOST_MAX_WAVE` override. Trim shell-added whitespace,
 /// as other LARP switches do.
-fn host_max_wave_from_env(value: Option<&str>) -> Option<u32> {
+pub(crate) fn host_max_wave_from_env(value: Option<&str>) -> Option<u32> {
     value.and_then(|value| value.trim().parse().ok())
 }
 

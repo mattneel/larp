@@ -65,7 +65,11 @@
 //!
 //! The sums (`LARP_CARD_TIMES`, [`times`]): each stretch between two
 //! timestamps is added to its mark's name when the list lands, by queue, and
-//! the frame line is followed by the heaviest forty. Dispatches go under
+//! the frame line is followed by the sums by kind of work ([`CLASSES`]) and
+//! the heaviest forty names. A frame runs a thousand names and more, so a
+//! value that names a file (`LARP_CARD_TIMES=<file>.tsv`, [`table_path`])
+//! also gets every name of every report as a row there ([`table_rows`]).
+//! Dispatches go under
 //! their program, and with the sums on so do draws, under their pipeline's
 //! programs (not their set of targets, the profiler's coarser zones): a
 //! timestamp wherever the draws change pipeline. Under vkd3d-proton that
@@ -99,7 +103,7 @@ use crate::host::HostList;
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{LazyLock, Mutex, OnceLock};
 use windows::Win32::Graphics::Direct3D12::{
     D3D12_HEAP_FLAG_NONE, D3D12_HEAP_PROPERTIES, D3D12_HEAP_TYPE_READBACK, D3D12_QUERY_HEAP_DESC,
     D3D12_QUERY_HEAP_TYPE_TIMESTAMP, D3D12_QUERY_TYPE_TIMESTAMP, D3D12_RESOURCE_DESC, D3D12_RESOURCE_DIMENSION_BUFFER,
@@ -125,6 +129,21 @@ pub(crate) const AFTER_UPSCALER: &str = "the title's work behind its upscaler di
 pub(crate) fn times() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| std::env::var("LARP_CARD_TIMES").is_ok_and(|value| !value.is_empty() && value != "0"))
+}
+
+/// The file `LARP_CARD_TIMES` names for the whole of each report
+/// ([`table_rows`]): a value that ends in `.tsv` or holds a path separator.
+/// Any other value only turns the sums on.
+fn table_path(value: Option<&str>) -> Option<std::path::PathBuf> {
+    let value = value?.trim();
+    (value.ends_with(".tsv") || value.contains(['/', '\\'])).then(|| value.into())
+}
+
+/// [`table_path`] of this run.
+fn table_file() -> Option<&'static std::path::Path> {
+    static FILE: LazyLock<Option<std::path::PathBuf>> =
+        LazyLock::new(|| table_path(std::env::var("LARP_CARD_TIMES").ok().as_deref()));
+    FILE.as_deref()
 }
 
 /// Whether lists take timestamps at all in this run.
@@ -939,15 +958,17 @@ fn between(queue: usize, late: u64) -> Gaps {
 
 /// With `LARP_CARD_TIMES`, behind the frame line: the card's time since
 /// the last report by what ran, over the frames presented since. Per queue the sum of all
-/// stretches a frame and the marks full lists did not take; then the
-/// heaviest forty kinds of both queues with their milliseconds a frame,
+/// stretches a frame and the marks full lists did not take; then both
+/// queues' work by its kind ([`CLASSES`]: ms, names and stretches a frame);
+/// then the heaviest forty kinds of both queues with their milliseconds a frame,
 /// stretches a frame and longest stretch, the time between lists
 /// ([`between`]) among them but not in the queue's sum (all of it, its
 /// parts, what the lists' read-backs took by those measured, and on the
 /// graphics queue the three heaviest kinds of work that the time a list
 /// was the queue's and not begun followed); then the draws
 /// summed over all pipelines by the program of their last stage, the
-/// heaviest thirty.
+/// heaviest thirty. With a file named, the whole of it goes there too
+/// ([`table_write`]).
 pub(crate) fn report() {
     if !times() {
         return;
@@ -955,6 +976,9 @@ pub(crate) fn report() {
     let frames = FRAMES.swap(0, Ordering::Relaxed).max(1) as f64;
     let mut all: Vec<(f64, f64, f64, String)> = Vec::new();
     let mut queues = [(0.0, 0); 2];
+    // What ran by its kind of work ([`CLASSES`]): ms, kinds and stretches a
+    // frame. The forty heaviest are a third of a frame of a thousand kinds.
+    let mut classes = [(0.0, 0usize, 0.0); CLASSES.len()];
     // The draws again by the program of their last stage: one pixel
     // program is in many pipelines, each too light for the forty.
     let mut last_stage: std::collections::HashMap<String, f64> = Default::default();
@@ -976,6 +1000,8 @@ pub(crate) fn report() {
         queues[queue] = (sums.values().map(|s| ms(s.ticks)).sum::<f64>() / frames, sums.len());
         let tag = ["", " (compute queue)"][queue];
         for (name, s) in &sums {
+            let of = &mut classes[class(name)];
+            *of = (of.0 + ms(s.ticks) / frames, of.1 + 1, of.2 + s.stretches as f64 / frames);
             if let Some(programs) = name.strip_prefix(DRAWS) {
                 let last = programs.rsplit(" + ").next().unwrap_or(programs);
                 *last_stage.entry(last.to_owned()).or_default() += ms(s.ticks) / frames;
@@ -1027,14 +1053,24 @@ pub(crate) fn report() {
         }
     }
     all.sort_by(|a, b| b.0.total_cmp(&a.0));
+    if let Some(path) = table_file() {
+        table_write(path, frames, &all);
+    }
     let heaviest: Vec<String> =
         all.iter().take(40).map(|(ms, n, longest, name)| format!("{name} {ms:.3} ({n:.1}, {longest:.3})")).collect();
     let mut last_stage: Vec<(String, f64)> = last_stage.into_iter().collect();
     last_stage.sort_by(|a, b| b.1.total_cmp(&a.1));
     let draws: Vec<String> = last_stage.iter().take(30).map(|(name, ms)| format!("{name} {ms:.3}")).collect();
+    let kinds: Vec<String> = CLASSES
+        .iter()
+        .zip(classes)
+        .filter(|(_, of)| of.1 > 0)
+        .map(|(name, (ms, kinds, stretches))| format!("{name} {ms:.2} ({kinds}, {stretches:.1})"))
+        .collect();
     tracing::info!(
         "the card's time by what ran (LARP_CARD_TIMES), per frame over {frames:.0} frames: graphics queue {:.2} ms in {} kinds, compute \
-         queue {:.2} ms in {} kinds, {:.1} marks not taken (list full); the heaviest as ms a frame (stretches a \
+         queue {:.2} ms in {} kinds, {:.1} marks not taken (list full); by the kind of work as ms a frame (kinds, \
+         stretches a frame): {}; the heaviest as ms a frame (stretches a \
          frame, the longest stretch in ms): {}; the draws of all pipelines by their last stage's program (the pixel \
          program where there is one), the heaviest thirty of {} as ms a frame: {}",
         queues[0].0,
@@ -1042,6 +1078,7 @@ pub(crate) fn report() {
         queues[1].0,
         queues[1].1,
         FULL.swap(0, Ordering::Relaxed) as f64 / frames,
+        kinds.join("; "),
         heaviest.join("; "),
         last_stage.len(),
         draws.join("; ")
@@ -1061,6 +1098,91 @@ pub(crate) fn report() {
 /// What the name of a graphics pipeline's work starts with ([`pipeline`];
 /// [`report`] finds the draws by it).
 const DRAWS: &str = "draws: ";
+
+/// What a report's names of the compute queue's work end with.
+const COMPUTE_QUEUE: &str = " (compute queue)";
+
+/// The kinds of work a report's totals are by ([`class`]), in the order
+/// they are printed.
+const CLASSES: [&str; 6] = [
+    "mesh draws with a pixel program",
+    "mesh draws without one",
+    "vertex draws",
+    "dispatches",
+    "the layer's own work",
+    "the title's other work in its lists",
+];
+
+/// The stage's word in a program's name ([`program`]): its first word, or
+/// behind a name from the names file the first word in the brackets.
+fn stage_of(program: &str) -> &str {
+    let plain = program.rsplit_once('[').map_or(program, |(_, bracketed)| bracketed);
+    plain.split(' ').next().unwrap_or(plain)
+}
+
+/// Which of [`CLASSES`] a mark's name is: a pipeline's draws by the stages
+/// of its programs ([`pipeline`]), the layer's own work by how its names
+/// start, the marks around what else the title records ([`START`],
+/// [`AFTER_UPSCALER`], draws of a pipeline without programs), and what is
+/// left: a compute pipeline's dispatches, named by their program alone.
+fn class(name: &str) -> usize {
+    let name = name.strip_suffix(COMPUTE_QUEUE).unwrap_or(name);
+    if let Some(programs) = name.strip_prefix(DRAWS) {
+        let has = |stage: &str| programs.split(" + ").any(|p| stage_of(p) == stage);
+        match (has("mesh"), has("pixel")) {
+            (true, true) => 0,
+            (true, false) => 1,
+            (false, _) => 2,
+        }
+    } else if name.starts_with("layer: ") {
+        4
+    } else if name == START || name == AFTER_UPSCALER || name == "draws" {
+        5
+    } else {
+        3
+    }
+}
+
+/// The first line of the table's file ([`table_rows`]).
+const TABLE_HEAD: &str = "report\tframes\tkind\tms_per_frame\tstretches_per_frame\tlongest_ms\tname\n";
+
+/// A report whole, as rows of the table's file (`LARP_CARD_TIMES=<file>`),
+/// heaviest first: the report's number in the run and the frames it is
+/// over, then per name its kind of work ([`CLASSES`]; the time between
+/// lists, which is in no queue's sum, as its own), its ms a frame, its
+/// stretches a frame, its longest stretch in ms, and the name as the line
+/// has it. The line holds the heaviest forty; a frame runs a thousand.
+fn table_rows(report: u64, frames: f64, all: &[(f64, f64, f64, String)]) -> String {
+    use std::fmt::Write as _;
+    let mut text = String::new();
+    for (ms, stretches, longest, name) in all {
+        let kind = if name.starts_with(BETWEEN) { BETWEEN } else { CLASSES[class(name)] };
+        // (a `String` takes every write)
+        let _ = writeln!(text, "{report}\t{frames:.0}\t{kind}\t{ms:.4}\t{stretches:.2}\t{longest:.4}\t{name}");
+    }
+    text
+}
+
+/// Adds a report to the table's file, which the run's first report makes
+/// anew. A file that cannot be made or written is said once.
+fn table_write(path: &std::path::Path, frames: f64, all: &[(f64, f64, f64, String)]) {
+    use std::io::Write as _;
+    static TABLE: Mutex<(u64, Option<std::fs::File>)> = Mutex::new((0, None));
+    let mut table = TABLE.lock().unwrap_or_else(|e| e.into_inner());
+    table.0 += 1;
+    let report = table.0;
+    if table.1.is_none() && report == 1 {
+        table.1 = std::fs::File::create(path)
+            .and_then(|mut file| file.write_all(TABLE_HEAD.as_bytes()).map(|()| file))
+            .inspect_err(|error| tracing::warn!(path = %path.display(), %error, "LARP_CARD_TIMES: the table's file is not made"))
+            .ok();
+    }
+    let written = table.1.as_mut().map(|file| file.write_all(table_rows(report, frames, all).as_bytes()));
+    if let Some(Err(error)) = written {
+        tracing::warn!(path = %path.display(), %error, "LARP_CARD_TIMES: the table's file is not written any more");
+        table.1 = None;
+    }
+}
 
 /// What a pipeline's work goes under: its programs, each by [`program`]
 /// and joined by " + ". Made once per pipeline and kept.
@@ -1103,8 +1225,58 @@ pub(crate) fn program(stage: &str, hash: &str) -> Cow<'static, str> {
 
 #[cfg(test)]
 mod name_tests {
-    use super::{AFTER_UPSCALER, START};
+    use super::{AFTER_UPSCALER, BETWEEN, CLASSES, START, class, table_path, table_rows};
     use crate::ffx::Library;
+
+    /// A report's totals are by the kind of work a name is: a wrong kind
+    /// puts a frame's mesh draws under its dispatches, or the layer's work
+    /// under the title's.
+    #[test]
+    fn a_name_is_of_the_kind_of_work_it_says() {
+        for (name, kind) in [
+            ("draws: mesh 89a622617919c92a + pixel 6539386abadf88c7", "mesh draws with a pixel program"),
+            ("draws: mesh 9b330a4c15bc3e97", "mesh draws without one"),
+            ("draws: vertex 7affbd5bbaa830f3 + pixel 6318f669e4f17d65", "vertex draws"),
+            // With a names file a program is its name, then its stage and hash.
+            ("draws: Terrain [mesh 89a622617919c92a] + a pixel mesh [pixel 6539386abadf88c7]", "mesh draws with a pixel program"),
+            ("draws: a pixel mesh [vertex 7affbd5bbaa830f3]", "vertex draws"),
+            ("compute 915ed81ea580a276", "dispatches"),
+            ("CS_ShadowRenderTiledCascades [compute 191ecaed66eea3b1]", "dispatches"),
+            ("compute 915ed81ea580a276 (compute queue)", "dispatches"),
+            ("dispatches", "dispatches"),
+            (crate::dlss::CARD_UPSCALING, "the layer's own work"),
+            ("layer: preludes (compute queue)", "the layer's own work"),
+            (START, "the title's other work in its lists"),
+            ("list start, before a draw or dispatch (compute queue)", "the title's other work in its lists"),
+            (AFTER_UPSCALER, "the title's other work in its lists"),
+        ] {
+            assert_eq!(CLASSES[class(name)], kind, "{name}");
+        }
+    }
+
+    /// The table's file holds every name of a report as a row a
+    /// spreadsheet reads, the time between lists apart from the queues'
+    /// work; and only a value that names a file makes one.
+    #[test]
+    fn the_table_has_a_row_a_name_and_is_made_for_a_file_alone() {
+        let all = [
+            (2.651, 1.0, 3.819, "layer: DLSS upscaling".to_owned()),
+            (1.262, 224.6, 3.902, BETWEEN.to_owned()),
+            (0.0101, 0.25, 0.75, "draws: mesh 9b330a4c15bc3e97".to_owned()),
+        ];
+        assert_eq!(
+            table_rows(3, 163.0, &all),
+            "3\t163\tthe layer's own work\t2.6510\t1.00\t3.8190\tlayer: DLSS upscaling\n\
+             3\t163\tbetween lists\t1.2620\t224.60\t3.9020\tbetween lists\n\
+             3\t163\tmesh draws without one\t0.0101\t0.25\t0.7500\tdraws: mesh 9b330a4c15bc3e97\n"
+        );
+        for on_alone in [None, Some("1"), Some("on"), Some("true"), Some("")] {
+            assert_eq!(table_path(on_alone), None, "{on_alone:?}");
+        }
+        for (value, file) in [("times.tsv", "times.tsv"), (" logs\\card ", "logs\\card"), ("C:/logs/card.txt", "C:/logs/card.txt")] {
+            assert_eq!(table_path(Some(value)).as_deref(), Some(std::path::Path::new(file)));
+        }
+    }
 
     /// The card's time is summed by a mark's name: two kinds of work under
     /// one name are one row, and a name changed changes the rows a report
