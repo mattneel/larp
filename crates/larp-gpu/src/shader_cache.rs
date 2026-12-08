@@ -41,9 +41,12 @@ pub(crate) fn counts() -> (u64, u64) {
     (HITS.load(Ordering::Relaxed), MISSES.load(Ordering::Relaxed))
 }
 
-/// What identifies this translator: the BLAKE3 of its sources
-/// (`larp_shader::sources`: the rules by hash are not among them, each
-/// program's key takes its own, [`cached`]), of this file (the entries' encoding), of
+/// What identifies this translator: the BLAKE3 of its sources' digest
+/// (`larp_shader::SOURCES_DIGEST`: their code without comments, doc
+/// comments and tests, so an edit to those alone keeps the translations;
+/// the rules by hash are not among them, each program's key takes its own,
+/// [`cached`]), of this file's digest made the same way (the entries'
+/// encoding; `LARP_SHADER_CACHE_SOURCE`, `build.rs`), of
 /// the package version, and of the translation settings it runs with (the loop limit, the view heap's null slot and the
 /// end of the title's slots there, the clean-up passes, and every
 /// `LARP_` switch a translation reads, `larp_shader::SWITCHES`).
@@ -58,9 +61,9 @@ fn build() -> &'static [u8; 32] {
             );
         }
         let mut hash = blake3::Hasher::new();
-        for source in larp_shader::sources().iter().copied().chain([include_str!("shader_cache.rs")]) {
-            hash.update(&(source.len() as u64).to_le_bytes());
-            hash.update(source.as_bytes());
+        for digest in [larp_shader::SOURCES_DIGEST, env!("LARP_SHADER_CACHE_SOURCE")] {
+            hash.update(&(digest.len() as u64).to_le_bytes());
+            hash.update(digest.as_bytes());
         }
         hash.update(env!("CARGO_PKG_VERSION").as_bytes());
         hash.update(&limit.to_le_bytes());

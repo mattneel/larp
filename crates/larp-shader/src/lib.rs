@@ -45,6 +45,10 @@ pub enum ShaderError {
 /// tables read by the code of `emit::by_hash` and `emit::sites`): each
 /// translation is kept by what of them applies to its program instead
 /// ([`emit::rules_for`]).
+///
+/// The cache keys on [`SOURCES_DIGEST`] of these files now; the list stays
+/// what `tests/sources.rs` holds complete and `tests/src_hash.rs` holds
+/// the digest's files to.
 pub fn sources() -> &'static [&'static str] {
     &[
         include_str!("bvh.rs"),
@@ -87,6 +91,15 @@ pub fn sources() -> &'static [&'static str] {
         include_str!("structure.rs"),
     ]
 }
+
+/// What the translations kept on disk key on of the translator (`larp-gpu`
+/// `shader_cache`): the digest `build.rs` makes of the files of
+/// [`sources`] (found by walking `src`), each as its tokens without
+/// comments, doc comments and items under `#[cfg(test)]` (`src_hash.rs`;
+/// the fork larp-amd, 3be4257). An edit to those parts alone, to the
+/// layout or to the line ends keeps the translations; a changed token
+/// makes a new key.
+pub const SOURCES_DIGEST: &str = env!("LARP_SHADER_SOURCES");
 
 /// The switches the translation of a shader reads (`LARP_...`): part of
 /// what a kept translation was made with.
