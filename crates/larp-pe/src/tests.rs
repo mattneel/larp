@@ -283,10 +283,15 @@ fn layout_offsets_match_fixture() {
     );
     assert_eq!(layout::file_header_offset(data), Some(FILE_HEADER_OFFSET));
     assert_eq!(layout::optional_header_offset(data), Some(OPT_OFFSET));
-    // e_lfanew is the last DOS header field the helpers need.
-    assert_eq!(layout::optional_header_offset(&data[..0x3F]), None);
+    // The offsets are of headers the file holds (#5710): cut anywhere before
+    // the optional header ends, it has none.
+    assert_eq!(layout::optional_header_offset(&data[..0x40]), None);
     assert_eq!(
-        layout::optional_header_offset(&data[..0x40]),
+        layout::optional_header_offset(&data[..SECTION_TABLE_OFFSET - 1]),
+        None
+    );
+    assert_eq!(
+        layout::optional_header_offset(&data[..SECTION_TABLE_OFFSET]),
         Some(OPT_OFFSET)
     );
 
