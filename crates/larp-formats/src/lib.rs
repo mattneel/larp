@@ -7,6 +7,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod abc;
 pub mod bcpack;
 pub mod gfx;
 pub mod texture;

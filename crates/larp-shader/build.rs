@@ -1,45 +1,26 @@
 //! `LARP_SHADER_SOURCES`: the digest of the translator's sources as the
 //! shader cache keys on them (`src_hash.rs`, `larp_shader::SOURCES_DIGEST`):
-//! every `.rs` file under `src`, without comments, doc comments and
-//! `#[cfg(test)]` items, but the data files of the rules by hash
-//! (`emit/by_hash/*.rs` and `emit/sites/table.rs`), which each program's
-//! key takes what applies to it of (`emit::rules_for`). The files are found
-//! by walking the folder, so a new module is keyed on without being listed
-//! (`tests/src_hash.rs` holds the walk to the files of `sources()`).
+//! the files of `larp_shader::sources()`, read from its list in `src/lib.rs`
+//! (`src_list.rs`), without comments, doc comments and `#[cfg(test)]` items.
+//! The rules' data files and the scoped subsystems are not in that list: each
+//! program's key takes what applies to it of them (`emit::rules_for`).
+//! `tests/src_hash.rs` holds the files read here to the texts `sources()`
+//! compiled in.
 
 #[path = "src_hash.rs"]
 mod src_hash;
+#[path = "src_list.rs"]
+mod src_list;
 
-use std::path::{Path, PathBuf};
-
-/// The sources under `dir` (relative to `root`), sorted, but the rules'
-/// data files.
-fn sources(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) {
-    let mut entries: Vec<_> = std::fs::read_dir(root.join(dir))
-        .expect("larp-shader sources")
-        .map(|e| e.expect("larp-shader source entry").path())
-        .collect();
-    entries.sort();
-    for path in entries {
-        let rel = path.strip_prefix(root).expect("under the root").to_path_buf();
-        let name = rel.to_string_lossy().replace('\\', "/");
-        if path.is_dir() {
-            if name != "src/emit/by_hash" {
-                sources(root, &rel, out);
-            }
-        } else if name.ends_with(".rs") && name != "src/emit/sites/table.rs" {
-            out.push(rel);
-        }
-    }
-}
+use std::path::PathBuf;
 
 fn main() {
     // The folder is watched with every file under it; the script's own
-    // files (`src_hash.rs` too) are watched as its sources.
+    // files (`src_hash.rs`, `src_list.rs` too) are watched as its sources.
     println!("cargo:rerun-if-changed=src");
     let root = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
-    let mut files = Vec::new();
-    sources(&root, Path::new("src"), &mut files);
+    let lib = std::fs::read_to_string(root.join("src/lib.rs")).expect("larp-shader src/lib.rs");
+    let files = src_list::listed(&lib).expect("`pub fn sources()` and its list in src/lib.rs");
     let digest = src_hash::digest(&root, &files).expect("larp-shader sources read");
     println!("cargo:rustc-env=LARP_SHADER_SOURCES={digest}");
 }

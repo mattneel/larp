@@ -5,6 +5,8 @@
 
 #[path = "../src_hash.rs"]
 mod src_hash;
+#[path = "../src_list.rs"]
+mod src_list;
 
 use std::path::{Path, PathBuf};
 
@@ -55,30 +57,10 @@ fn code_strings_and_other_conditions_count() {
     }
 }
 
-fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    for entry in std::fs::read_dir(dir).unwrap() {
-        let path = entry.unwrap().path();
-        if path.is_dir() {
-            rust_files(&path, out);
-        } else if path.extension().is_some_and(|e| e == "rs") {
-            out.push(path);
-        }
-    }
-}
-
-/// The translator's sources as `tests/sources.rs` tells them from the
-/// rules' data files (by what a data file begins with, not by where it
-/// is, which is how `build.rs` leaves them out), as paths under the
-/// package's root, sorted as `build.rs` sorts them.
+/// The files `build.rs` digests: those of `sources()`'s list in `src/lib.rs`.
 fn keyed_sources(root: &Path) -> Vec<PathBuf> {
-    let mut files = Vec::new();
-    rust_files(&root.join("src"), &mut files);
-    files.sort();
-    files
-        .into_iter()
-        .filter(|path| !std::fs::read_to_string(path).unwrap().starts_with("// The entries of "))
-        .map(|path| path.strip_prefix(root).unwrap().to_path_buf())
-        .collect()
+    let lib = std::fs::read_to_string(root.join("src/lib.rs")).unwrap();
+    src_list::listed(&lib).expect("`pub fn sources()` and its list in src/lib.rs")
 }
 
 /// A source that does not parse would go into the digest as its text, and
@@ -96,13 +78,15 @@ fn every_keyed_source_parses() {
     assert!(unparsed.is_empty(), "sources that do not parse: {unparsed:#?}");
 }
 
-/// The digest `build.rs` made is the one of exactly the translator's
-/// sources: a file its walk left out or took in wrongly shows here.
+/// The digest `build.rs` made is the one of exactly the texts `sources()`
+/// compiled in, in its order: a list read wrong shows here.
 #[test]
-fn the_digest_is_of_every_source_but_the_data_entries() {
+fn the_digest_is_of_exactly_the_files_of_sources() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let files = keyed_sources(root);
-    assert_eq!(files.len(), larp_shader::sources().len());
+    let texts: Vec<String> = files.iter().map(|file| std::fs::read_to_string(root.join(file)).unwrap()).collect();
+    let compiled: Vec<&str> = larp_shader::sources().to_vec();
+    assert_eq!(texts, compiled, "the files read from the list are not the texts `sources()` holds");
     assert_eq!(src_hash::digest(root, &files).unwrap(), larp_shader::SOURCES_DIGEST);
 }
 
